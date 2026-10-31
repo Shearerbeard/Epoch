@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- A `test_drive` example binary: a local dev harness for test-driving
+  event journal backends. It seeds a deterministic event set into a
+  chosen backend (in-memory or SQLite) and prints stream, event, and
+  reified-state views, so identical seeds can be diffed
+  backend-to-backend. Not a shipped API.
+
 ## [0.2.0-beta.1] - 2026-11-21
 
 Beta release for the SQLite journal experiment. The beta API can
