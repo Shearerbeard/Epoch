@@ -34,6 +34,8 @@ use crate::streams::{
 use super::batch::{SqliteBatch, SqliteBatchBuilder, SqliteDatabase, SqliteWriteError};
 use super::{SqliteEventFeed, SqliteEventStreams, SqliteStreamsError};
 
+mod cancellation;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct SomethingHappened;
 
