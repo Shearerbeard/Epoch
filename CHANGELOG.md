@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.2.0-beta.2] - 2026-12-02
+
+Second beta release of the 0.2.0 line. The beta API can still change
+before the stable 0.2.0 release.
+
 ### Added
 
 - A `test_drive` example binary: a local dev harness for test-driving
@@ -9,6 +14,20 @@
   chosen backend (in-memory or SQLite) and prints stream, event, and
   reified-state views, so identical seeds can be diffed
   backend-to-backend. Not a shipped API.
+- A `checkout_saga` example: a teaching walkthrough of one checkout
+  over the SQLite streams backend. The runner commits two command
+  ledgers and the outbox intent in one SQLite transaction, and the
+  executor calls a fake Stripe port later and records `Done`. The
+  port is a modeled subset with no credentials and no network calls;
+  the example is illustrative, not stock or payment correctness
+  evidence.
+- Tests for cancelled SQLite stream operations: a `transact`, `poll`,
+  or `ack` future dropped after its work was submitted still commits.
+  The dropped `transact` lands the whole batch, the dropped `poll`
+  commits the delivered watermark and leaves the cursor unmoved, and
+  the dropped `ack` advances the cursor and holds it across a close
+  and reopen of the file-backed store. The reopen is graceful only;
+  the tests add no process-death or power-loss certification.
 
 ## [0.2.0-beta.1] - 2026-11-21
 
@@ -137,7 +156,8 @@ version. It was not a crates.io release of `epoch-journal`. That
 code line introduced deciders, repository abstractions, and
 optimistic concurrency. Git history holds its detailed changes.
 
-[Unreleased]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-beta.1...HEAD
+[Unreleased]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-beta.2...HEAD
+[0.2.0-beta.2]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-beta.1...v0.2.0-beta.2
 [0.2.0-beta.1]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-alpha.1...v0.2.0-beta.1
 [0.2.0-alpha.1]: https://github.com/Shearerbeard/Epoch/compare/v0.1.1...v0.2.0-alpha.1
 [0.1.1]: https://github.com/Shearerbeard/Epoch/releases/tag/v0.1.1
