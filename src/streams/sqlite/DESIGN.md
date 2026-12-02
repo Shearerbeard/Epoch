@@ -219,14 +219,14 @@ what the shared suites do not reach.
 
 | Member | Covered by |
 |---|---|
-| `transact` | local `overlapping_batches_leave_exactly_one_winner`, `a_violated_constraint_aborts_the_whole_batch`, `a_batch_and_an_append_contend_on_one_stream`, `a_batch_and_an_append_race_for_one_stream`, `a_satisfied_batch_commits_every_write`, `a_keyed_batch_write_stores_its_envelope`, `a_duplicate_intent_is_rejected_by_the_index`, `a_check_violation_is_a_backend_fault_not_a_duplicate_intent`, `an_unavailable_lock_is_a_retryable_timeout`, `a_zero_funnel_bound_times_out_reporting_the_floor` |
+| `transact` | local `overlapping_batches_leave_exactly_one_winner`, `a_violated_constraint_aborts_the_whole_batch`, `a_batch_and_an_append_contend_on_one_stream`, `a_batch_and_an_append_race_for_one_stream`, `a_satisfied_batch_commits_every_write`, `a_keyed_batch_write_stores_its_envelope`, `a_duplicate_intent_is_rejected_by_the_index`, `a_check_violation_is_a_backend_fault_not_a_duplicate_intent`, `an_unavailable_lock_is_a_retryable_timeout`, `a_zero_funnel_bound_times_out_reporting_the_floor`, `a_cancelled_transact_still_commits_the_batch` |
 
 ### `EventFeed`
 
 | Member | Covered by |
 |---|---|
-| `poll` | the shared redelivery case (`poll_redelivers_until_acked`), the shared paging case (`poll_pages_the_backlog`), the shared envelope case (`delivery_carries_the_envelope`); local `a_wedged_writer_times_out_a_feed_poll`, `a_root_handle_hands_out_a_store_and_a_feed_over_one_connection`, `a_child_of_the_root_handle_times_out_on_the_root_bound` |
-| `ack` | the shared redelivery case (`poll_redelivers_until_acked`), the shared paging case (`poll_pages_the_backlog`), the shared monotonicity case (`ack_is_monotonic`), the shared undelivered case (`ack_rejects_undelivered`); local `a_root_handle_hands_out_a_store_and_a_feed_over_one_connection` |
+| `poll` | the shared redelivery case (`poll_redelivers_until_acked`), the shared paging case (`poll_pages_the_backlog`), the shared envelope case (`delivery_carries_the_envelope`); local `a_wedged_writer_times_out_a_feed_poll`, `a_root_handle_hands_out_a_store_and_a_feed_over_one_connection`, `a_child_of_the_root_handle_times_out_on_the_root_bound`, `a_cancelled_poll_still_commits_the_delivered_watermark` |
+| `ack` | the shared redelivery case (`poll_redelivers_until_acked`), the shared paging case (`poll_pages_the_backlog`), the shared monotonicity case (`ack_is_monotonic`), the shared undelivered case (`ack_rejects_undelivered`); local `a_root_handle_hands_out_a_store_and_a_feed_over_one_connection`, `a_cancelled_ack_still_advances_the_cursor` |
 
 ### The backend's own error variants
 
