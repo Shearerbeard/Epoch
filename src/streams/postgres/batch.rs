@@ -501,15 +501,15 @@ mod postgres_tests {
                 // neither, so no partial rows survived.
                 assert_eq!(
                     kid_state(&fixture, &kid).await,
-                    StreamState::Present(
+                    StreamState::Present(crate::streams::spec::expected_history(
                         EventBatch::new(vec![KidHoldsCard]).expect("a single event is nonempty")
-                    )
+                    ))
                 );
                 assert_eq!(
                     chore_state(&fixture, &chore).await,
-                    StreamState::Present(
+                    StreamState::Present(crate::streams::spec::expected_history(
                         EventBatch::new(vec![CardAssigned]).expect("a single event is nonempty")
-                    )
+                    ))
                 );
             }
         })
@@ -628,10 +628,10 @@ mod postgres_tests {
                 match (batched, appended) {
                     (Ok(()), Err(AppendError::Conflict(_))) => assert_eq!(
                         chore_state(&fixture, &chore).await,
-                        StreamState::Present(
+                        StreamState::Present(crate::streams::spec::expected_history(
                             EventBatch::new(vec![CardAssigned])
                                 .expect("a single event is nonempty")
-                        ),
+                        )),
                         "the batch won, so both its writes are stored"
                     ),
                     (Err(TransactError::Conflict(_)), Ok(_)) => assert_eq!(
@@ -648,9 +648,9 @@ mod postgres_tests {
                 // Whoever won, the contested stream holds one event.
                 assert_eq!(
                     kid_state(&fixture, &kid).await,
-                    StreamState::Present(
+                    StreamState::Present(crate::streams::spec::expected_history(
                         EventBatch::new(vec![KidHoldsCard]).expect("a single event is nonempty")
-                    )
+                    ))
                 );
             }
         })
@@ -810,16 +810,16 @@ mod postgres_tests {
 
             assert_eq!(
                 kid_state(&fixture, &kid).await,
-                StreamState::Present(
+                StreamState::Present(crate::streams::spec::expected_history(
                     EventBatch::new(vec![KidHoldsCard, KidHoldsCard])
                         .expect("two events are nonempty")
-                )
+                ))
             );
             assert_eq!(
                 chore_state(&fixture, &chore).await,
-                StreamState::Present(
+                StreamState::Present(crate::streams::spec::expected_history(
                     EventBatch::new(vec![CardAssigned]).expect("a single event is nonempty")
-                )
+                ))
             );
         })
         .await;

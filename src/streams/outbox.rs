@@ -353,13 +353,13 @@ where
         intent: &RenderedIntentKey,
     ) -> Result<DurableState, ExecutorError<Hook::Error, Feed::Error, Store::Error>> {
         let stored = match self.store.load_stream(&self.saga_key).await {
-            Ok(StreamState::Present(batch)) => batch.into_records(),
+            Ok(StreamState::Present(history)) => history.into_entries(),
             Ok(StreamState::Missing) => Vec::new(),
             Err(error) => return Err(ExecutorError::Read(error)),
         };
         let mut state = DurableState::Fresh;
-        for record in stored {
-            state = match (state, record.into_parts().0) {
+        for entry in stored {
+            state = match (state, entry.into_parts().1.into_parts().0) {
                 (state @ DurableState::Done, _) => state,
                 (_, Record::Done { intent: done }) if &done == intent => DurableState::Done,
                 (

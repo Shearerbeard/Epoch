@@ -195,26 +195,30 @@ fn stored_position(raw: i64) -> u64 {
     u64::try_from(raw).expect("stored sequences are non-negative")
 }
 
-/// Rows to records, each with the envelope stored beside it.
-///
-/// The actor hands back owned payload and envelope strings rather than
-/// rows: a rusqlite `Row` borrows the statement that produced it, so
-/// it cannot leave the actor's closure. Decoding happens on the
-/// caller's side of that boundary, which also keeps the event type
-/// off the closure's `'static` bound.
-fn decode_records<E>(
-    rows: impl IntoIterator<Item = (String, String)>,
-) -> Result<Vec<RecordedEvent<E>>, SqliteStreamsError>
+fn decode_entry<E>(
+    (sequence, payload, envelope): (i64, String, String),
+) -> Result<super::StreamEntry<E>, SqliteStreamsError>
 where
     E: DeserializeOwned,
 {
-    rows.into_iter()
-        .map(|(payload, envelope)| {
-            let event = serde_json::from_str(&payload)?;
-            let metadata: EventMetadata = serde_json::from_str(&envelope)?;
-            Ok(RecordedEvent::keyed(event, metadata))
-        })
-        .collect()
+    let position =
+        StreamSequence::new(stored_position(sequence)).expect("stored positions are nonzero");
+    let event = serde_json::from_str(&payload)?;
+    let metadata: EventMetadata = serde_json::from_str(&envelope)?;
+    Ok(super::StreamEntry::new(
+        position,
+        RecordedEvent::keyed(event, metadata),
+    ))
+}
+
+/// Owned row values avoid borrowing the actor's statement across its closure boundary.
+fn decode_entries<E>(
+    rows: impl IntoIterator<Item = (i64, String, String)>,
+) -> Result<Vec<super::StreamEntry<E>>, SqliteStreamsError>
+where
+    E: DeserializeOwned,
+{
+    rows.into_iter().map(decode_entry).collect()
 }
 
 /// One category of streams in a SQLite database, addressed by a typed
@@ -301,24 +305,28 @@ where
         let outcome = connection
             .call(move |conn| {
                 let mut statement = conn.prepare(
-                    "SELECT event_data, event_metadata FROM stream_events \
+                    "SELECT sequence, event_data, event_metadata FROM stream_events \
                       WHERE category = ?1 AND stream_key = ?2 \
                       ORDER BY sequence ASC",
                 )?;
                 let rows = statement
                     .query_map(rusqlite::params![category, key], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
                     })?
                     .collect::<Result<Vec<_>, rusqlite::Error>>()?;
                 Ok::<_, SqliteStreamsError>(rows)
             })
             .await;
-        let records = decode_records(actor_outcome(outcome)?)?;
+        let records = decode_entries(actor_outcome(outcome)?)?;
         if records.is_empty() {
             Ok(StreamState::Missing)
         } else {
             Ok(StreamState::Present(
-                EventBatch::from_records(records).expect("records were checked nonempty"),
+                super::StreamHistory::new(records).expect("entries were checked nonempty"),
             ))
         }
     }
@@ -372,6 +380,7 @@ where
                     .filter_map(|(_, sequence, payload, envelope)| {
                         let sequence = sequence?;
                         (stored_position(sequence) >= cursor).then_some((
+                            sequence,
                             payload.expect("an in-range row carries its payload"),
                             envelope.expect("an in-range row carries its envelope"),
                         ))
@@ -382,7 +391,7 @@ where
             .await;
         let (head, rows) = actor_outcome(outcome)?;
         Ok(
-            StreamSlice::new(decode_records(rows)?, version_of(stored_position(head)))
+            StreamSlice::new(decode_entries(rows)?, version_of(stored_position(head)))
                 .expect("in-range rows imply an Exact observation"),
         )
     }
@@ -454,6 +463,7 @@ where
                     .filter_map(|(_, sequence, payload, envelope)| {
                         let sequence = sequence?;
                         (stored_position(sequence) >= start).then_some((
+                            sequence,
                             payload.expect("an in-range row carries its payload"),
                             envelope.expect("an in-range row carries its envelope"),
                         ))
@@ -464,7 +474,7 @@ where
             .await;
         let (head, rows) = actor_outcome(outcome)?;
         Ok(
-            StreamSlice::new(decode_records(rows)?, version_of(stored_position(head)))
+            StreamSlice::new(decode_entries(rows)?, version_of(stored_position(head)))
                 .expect("in-range rows imply an Exact observation"),
         )
     }
@@ -480,13 +490,18 @@ where
         let outcome = connection
             .call(move |conn| {
                 let mut statement = conn.prepare(
-                    "SELECT stream_key, event_data FROM stream_events \
+                    "SELECT stream_key, sequence, event_data, event_metadata FROM stream_events \
                       WHERE category = ?1 \
                       ORDER BY global_sequence ASC",
                 )?;
                 let rows = statement
                     .query_map(rusqlite::params![category], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, String>(3)?,
+                        ))
                     })?
                     .collect::<Result<Vec<_>, rusqlite::Error>>()?;
                 Ok::<_, SqliteStreamsError>(rows)
@@ -495,12 +510,11 @@ where
         actor_outcome(outcome)
             .map_err(LoadError::Backend)?
             .into_iter()
-            .map(|(key, payload)| {
+            .map(|(key, sequence, payload, envelope)| {
                 let id = Self::Id::parse_key(&key).map_err(LoadError::InvalidKey)?;
-                let event = serde_json::from_str(&payload)
-                    .map_err(SqliteStreamsError::Serialization)
-                    .map_err(LoadError::Backend)?;
-                Ok(CategoryEvent { id, event })
+                let entry =
+                    decode_entry((sequence, payload, envelope)).map_err(LoadError::Backend)?;
+                Ok(CategoryEvent::new(id, entry))
             })
             .collect()
     }

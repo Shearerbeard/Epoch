@@ -455,9 +455,9 @@ async fn the_envelope_written_is_the_envelope_stored() {
     let stored = store.load_stream(&key).await.expect("load succeeds");
     match stored {
         StreamState::Present(records) => {
-            assert!(records.records()[0].metadata().is_empty());
+            assert!(records.entries()[0].record().metadata().is_empty());
             assert_eq!(
-                records.records()[1].metadata().get("intent"),
+                records.entries()[1].record().metadata().get("intent"),
                 Some("saga-1/order-5/2")
             );
         }
@@ -1054,10 +1054,26 @@ async fn a_page_discriminates_the_i64_max_boundary() {
         "the head sits on the last storable position"
     );
     assert_eq!(
-        reaching.records(),
-        one_event().records(),
+        reaching.entries(),
+        [crate::streams::StreamEntry::new(
+            last_storable,
+            one_event().into_records().pop().expect("one event")
+        )],
         "the page whose bounds reach the last storable position returns the event there"
     );
+    let tail = store
+        .load_stream_from(&key, Some(last_storable))
+        .await
+        .expect("tail");
+    assert_eq!(tail.entries(), reaching.entries());
+    let full = store.load_stream(&key).await.expect("full stream");
+    assert_eq!(full.version(), StreamVersion::Exact(last_storable));
+    match full {
+        StreamState::Present(history) => assert_eq!(history.entries(), reaching.entries()),
+        StreamState::Missing => panic!("the stream exists"),
+    }
+    let category_entries = store.load_category().await.expect("category");
+    assert_eq!(category_entries[0].entry(), &reaching.entries()[0]);
 
     let past = store
         .load_stream_page(&key, first_unstorable..=every_position, 10)
@@ -1069,7 +1085,7 @@ async fn a_page_discriminates_the_i64_max_boundary() {
         "an empty page still observes the head"
     );
     assert!(
-        past.records().is_empty(),
+        past.entries().is_empty(),
         "a page starting past every storable position returns nothing"
     );
 }
@@ -1324,11 +1340,11 @@ async fn overlapping_batches_leave_exactly_one_winner() {
             // neither, so no partial rows survived.
             assert_eq!(
                 kid_state(&fixture, &kid).await,
-                StreamState::Present(kid_event())
+                StreamState::Present(crate::streams::spec::expected_history(kid_event()))
             );
             assert_eq!(
                 chore_state(&fixture, &chore).await,
-                StreamState::Present(chore_event())
+                StreamState::Present(crate::streams::spec::expected_history(chore_event()))
             );
         }
     })
@@ -1448,7 +1464,7 @@ async fn a_batch_and_an_append_race_for_one_stream() {
             match (batched, appended) {
                 (Ok(()), Err(AppendError::Conflict(_))) => assert_eq!(
                     chore_state(&fixture, &chore).await,
-                    StreamState::Present(chore_event()),
+                    StreamState::Present(crate::streams::spec::expected_history(chore_event())),
                     "the batch won, so both its writes are stored"
                 ),
                 (Err(TransactError::Conflict(_)), Ok(_)) => assert_eq!(
@@ -1465,7 +1481,7 @@ async fn a_batch_and_an_append_race_for_one_stream() {
             // Whoever won, the contested stream holds one event.
             assert_eq!(
                 kid_state(&fixture, &kid).await,
-                StreamState::Present(kid_event())
+                StreamState::Present(crate::streams::spec::expected_history(kid_event()))
             );
         }
     })
@@ -1508,13 +1524,13 @@ async fn a_satisfied_batch_commits_every_write() {
 
         assert_eq!(
             kid_state(&fixture, &kid).await,
-            StreamState::Present(
+            StreamState::Present(crate::streams::spec::expected_history(
                 EventBatch::new(vec![KidHoldsCard, KidHoldsCard]).expect("two events are nonempty")
-            )
+            ))
         );
         assert_eq!(
             chore_state(&fixture, &chore).await,
-            StreamState::Present(chore_event())
+            StreamState::Present(crate::streams::spec::expected_history(chore_event()))
         );
     })
     .await;
@@ -1545,7 +1561,7 @@ async fn a_keyed_batch_write_stores_its_envelope() {
         let stored = kid_state(&fixture, &kid).await;
         match stored {
             StreamState::Present(records) => assert_eq!(
-                records.records()[0].metadata().get("intent"),
+                records.entries()[0].record().metadata().get("intent"),
                 Some("saga-3/draw-7/1")
             ),
             StreamState::Missing => panic!("the keyed write must be stored"),

@@ -465,9 +465,9 @@ where
         .expect("load succeeds")
     {
         StreamState::Present(batch) => batch
-            .into_records()
+            .into_entries()
             .into_iter()
-            .map(|record| record.into_parts())
+            .map(|entry| entry.into_parts().1.into_parts())
             .collect(),
         StreamState::Missing => Vec::new(),
     }

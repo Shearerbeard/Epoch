@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Stream reads return `StreamEntry<E>` values containing a stored
+  `StreamSequence` and `RecordedEvent<E>`. Full reads carry a nonempty
+  `StreamHistory<E>` instead of an append batch. Stream slices expose
+  `entries()` instead of `records()`, and category results expose
+  `entry()` instead of a bare `event` field. These are source-breaking
+  prerelease API changes; append inputs and feed positions are unchanged.
+
 ## [0.2.0-beta.2] - 2026-12-02
 
 Second beta release of the 0.2.0 line. The beta API can still change

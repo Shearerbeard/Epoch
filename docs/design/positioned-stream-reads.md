@@ -35,6 +35,31 @@ at noninitial and maximum signed positions.
 A consumer-shaped test reads an application payload that fails domain
 decoding and obtains its position from the entry.
 
+## Reading entries
+
+Full histories and slices expose `entries()`. Category results expose
+`entry()`, and each entry exposes its `RecordedEvent` through `record()`.
+Consuming accessors return the same component types.
+
+```rust
+let page = store.load_stream_page(&id, start..=end, limit).await?;
+for entry in page.entries() {
+    let position = entry.position();
+    let event = entry.record().event();
+    let metadata = entry.record().metadata();
+}
+```
+
+`StreamSlice::at()` is the whole observed head, not the last returned
+position. Consumers advance from the final entry's position.
+Check completion before incrementing to avoid overflow at the maximum
+position. Empty pages end catch-up even if their observed head is nonempty.
+
+This API changes the prerelease read result types and their accessors.
+`StreamState::Present` holds `StreamHistory`, whose `into_entries()`
+returns positioned entries rather than append records.
+`CategoryEvent::into_parts()` returns the typed id and the same entry type.
+
 ## Limits
 
 Epoch deserialization failures remain read errors because this interface
