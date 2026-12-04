@@ -9,7 +9,7 @@ repository = "https://github.com/Shearerbeard/Epoch"
 readme = "README.md"
 keywords = ["event-sourcing", "cqrs", "event-store", "decider"]
 categories = ["database-implementations", "asynchronous"]
-exclude = ["/.claude/", "/.github/", "/AGENTS.md", "/CLAUDE.md", "/TODO.md", "/deny.toml", "/docs/"]
+exclude = ["/.claude/", "/.github/", "/AGENTS.md", "/CLAUDE.md", "/TODO.md", "/deny.toml", "/docs/", "/src/streams/sqlite/DESIGN.md"]
 
 [lib]
 name = "epoch"
