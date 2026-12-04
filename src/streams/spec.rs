@@ -28,7 +28,7 @@ use super::{
 
 const RACE_ITERATIONS: usize = 20;
 
-/// Build an expected dense history independently of backend-assigned positions.
+/// Expected positions must not depend on the backend's append result.
 pub fn expected_history<E>(batch: EventBatch<E>) -> StreamHistory<E> {
     StreamHistory::new(
         batch
@@ -281,7 +281,6 @@ pub async fn flash_sale_sells_exactly_the_stock<S, E>(
     }
 }
 
-/// A keyed append retains its envelope across stream reads.
 pub async fn a_keyed_append_loads_back_with_its_envelope<S, E>(
     store: S,
     make_id: impl Fn(&str) -> S::Id,
@@ -617,7 +616,6 @@ pub async fn a_page_reads_exactly_the_requested_bounds<S, E>(
     );
 }
 
-/// A captured endpoint excludes later appends from a consumer's replay.
 pub async fn a_consumer_pages_a_backlog_to_a_captured_endpoint<S, E>(
     store: S,
     rival: S,

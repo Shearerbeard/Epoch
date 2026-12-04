@@ -262,9 +262,12 @@ impl<E> StreamEntry<E> {
 pub struct StreamHistory<E>(Vec<StreamEntry<E>>);
 
 impl<E> StreamHistory<E> {
-    #[expect(unused_variables, reason = "todo!() body; filled by E45")]
     pub fn new(entries: Vec<StreamEntry<E>>) -> Result<Self, EmptyHistory> {
-        todo!()
+        if entries.is_empty() {
+            Err(EmptyHistory)
+        } else {
+            Ok(Self(entries))
+        }
     }
 
     pub fn entries(&self) -> &[StreamEntry<E>] {

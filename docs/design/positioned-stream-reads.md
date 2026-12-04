@@ -28,12 +28,22 @@ Feed entries and acknowledgements have no dependency on these result types.
 
 ## Verification
 
-Shared conformance tests cover all read methods, metadata, ordering,
-empty results, page bounds and snapshot heads.
-SQL-local fixtures distinguish stored positions from inferred offsets
-at noninitial and maximum signed positions.
-A consumer-shaped test reads an application payload that fails domain
-decoding and obtains its position from the entry.
+| Contract | Test |
+| --- | --- |
+| Entry composition and maximum unsigned position | `an_entry_preserves_its_components_without_payload_decoding` |
+| Nonempty full history | `a_history_rejects_an_empty_present_stream` |
+| Supplied positions survive construction | `a_history_preserves_stored_positions` |
+| Noninitial tails and empty results | `a_slice_reads_from_the_cursor_to_the_head` |
+| Position, metadata and count/range parity | `a_page_reads_exactly_the_requested_bounds` |
+| Category stream-local positions and metadata | `a_category_read_round_trips_ids_in_append_order` |
+| Snapshot head consistency | `a_slice_read_during_a_rival_append_stays_one_view`, `a_page_read_during_a_rival_append_stays_one_view` |
+| Stored signed-ceiling positions on all read paths | `a_page_discriminates_the_i64_max_boundary`, `postgres_a_page_discriminates_the_i64_max_boundary` |
+| Application decode failure and sparse stored positions | `sqlite_positions_survive_application_decode_failure_and_gaps` |
+| Completion before cursor increment | `a_consumer_pages_a_backlog_to_a_captured_endpoint` |
+
+The unchanged feed spec owns feed positions and acknowledgements.
+Existing saga/outbox suites and `checkout_saga` cover internal read consumers.
+Epoch deserialization errors remain covered by `a_page_selects_before_decoding`.
 
 ## Reading entries
 
@@ -65,3 +75,4 @@ returns positioned entries rather than append records.
 Epoch deserialization failures remain read errors because this interface
 does not expose raw rows. Stream retention is outside its scope.
 Each paged call has its own snapshot, and publication requires separate approval.
+Backend conformance tests own ordering; result constructors do not reorder entries.
