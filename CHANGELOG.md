@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0-beta.3] - 2026-12-04
+
 ### Changed
 
 - Stream reads return `StreamEntry<E>` values containing a stored
@@ -165,7 +167,8 @@ version. It was not a crates.io release of `epoch-journal`. That
 code line introduced deciders, repository abstractions, and
 optimistic concurrency. Git history holds its detailed changes.
 
-[Unreleased]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-beta.2...HEAD
+[Unreleased]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-beta.3...HEAD
+[0.2.0-beta.3]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-beta.2...v0.2.0-beta.3
 [0.2.0-beta.2]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-beta.1...v0.2.0-beta.2
 [0.2.0-beta.1]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-alpha.1...v0.2.0-beta.1
 [0.2.0-alpha.1]: https://github.com/Shearerbeard/Epoch/compare/v0.1.1...v0.2.0-alpha.1
