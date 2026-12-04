@@ -25,8 +25,8 @@ use crate::decider::Event;
 
 use super::{
     AppendError, CategoryEvent, EventBatch, EventMetadata, EventStreams, ExpectedVersion,
-    LoadError, RecordedEvent, StreamId, StreamSequence, StreamSlice, StreamState, StreamVersion,
-    VersionConflict,
+    LoadError, RecordedEvent, StreamEntry, StreamHistory, StreamId, StreamSequence, StreamSlice,
+    StreamState, StreamVersion, VersionConflict,
 };
 
 mod batch;
@@ -49,6 +49,7 @@ struct StoredEvent {
     key: String,
     payload: ErasedEvent,
     metadata: EventMetadata,
+    position: StreamSequence,
 }
 
 /// The shared store root: one oldest-first log, the event type each
@@ -61,15 +62,14 @@ pub(crate) struct Root {
 }
 
 impl Root {
-    /// A stream's head under ADR 0003's semantics: the count of its
-    /// stored events, zero for a stream that does not exist.
     pub(crate) fn head(&self, category: &str, key: &str) -> StreamVersion {
-        let count = self
-            .log
+        self.log
             .iter()
-            .filter(|stored| stored.category == category && stored.key == key)
-            .count() as u64;
-        version_of(count)
+            .rev()
+            .find(|stored| stored.category == category && stored.key == key)
+            .map_or(StreamVersion::NoStream, |stored| {
+                StreamVersion::Exact(stored.position)
+            })
     }
 
     /// Whether this category can hold `event_type`, without claiming it.
@@ -109,11 +109,16 @@ impl Root {
         payload: ErasedEvent,
         metadata: EventMetadata,
     ) {
+        let next = match self.head(category, key) {
+            StreamVersion::NoStream => 1,
+            StreamVersion::Exact(position) => position.get() + 1,
+        };
         self.log.push(StoredEvent {
             category: category.to_owned(),
             key: key.to_owned(),
             payload,
             metadata,
+            position: StreamSequence::new(next).expect("an appended position is nonzero"),
         });
     }
 
@@ -262,15 +267,6 @@ impl<E> Debug for InMemoryEventStreams<E> {
 #[derive(Debug, Error)]
 pub enum InMemoryError {}
 
-/// A count of stored events as the observed position: zero events is
-/// `NoStream`, N events is sequence N.
-fn version_of(count: u64) -> StreamVersion {
-    match StreamSequence::new(count) {
-        Ok(sequence) => StreamVersion::Exact(sequence),
-        Err(super::ZeroSequence) => StreamVersion::NoStream,
-    }
-}
-
 /// The category's claimed event type makes this a corruption assertion
 /// rather than a runtime branch: nothing else can have been stored.
 fn stored_event<E>(payload: &ErasedEvent) -> E
@@ -283,16 +279,19 @@ where
         .clone()
 }
 
-/// One stream's records from the locked root, oldest first, each
-/// with the envelope its append stored.
-fn stream_records<E>(root: &Root, category: &str, key: &str) -> Vec<RecordedEvent<E>>
+fn stream_entries<E>(root: &Root, category: &str, key: &str) -> Vec<StreamEntry<E>>
 where
     E: Clone + 'static,
 {
     root.log
         .iter()
         .filter(|stored| stored.category == category && stored.key == key)
-        .map(|stored| RecordedEvent::keyed(stored_event(&stored.payload), stored.metadata.clone()))
+        .map(|stored| {
+            StreamEntry::new(
+                stored.position,
+                RecordedEvent::keyed(stored_event(&stored.payload), stored.metadata.clone()),
+            )
+        })
         .collect()
 }
 
@@ -305,13 +304,13 @@ where
 
     async fn load_stream(&self, id: &Self::Id) -> Result<StreamState<E>, Self::Error> {
         let root = self.root.lock().expect("event store lock poisoned");
-        let records = stream_records(&root, &self.category, &id.stream_key());
+        let records = stream_entries(&root, &self.category, &id.stream_key());
 
         if records.is_empty() {
             Ok(StreamState::Missing)
         } else {
             Ok(StreamState::Present(
-                EventBatch::from_records(records).expect("records were checked nonempty"),
+                StreamHistory::new(records).expect("entries were checked nonempty"),
             ))
         }
     }
@@ -322,21 +321,14 @@ where
         from: Option<StreamSequence>,
     ) -> Result<StreamSlice<E>, Self::Error> {
         let root = self.root.lock().expect("event store lock poisoned");
-        let history = stream_records(&root, &self.category, &id.stream_key());
+        let history = stream_entries(&root, &self.category, &id.stream_key());
 
-        let at = version_of(history.len() as u64);
-        // `from` is 1-based and inclusive; a cursor past the tail reads
-        // nothing.
-        let start = from.map_or(0, |sequence| (sequence.get() - 1) as usize);
-        let records = if start >= history.len() {
-            Vec::new()
-        } else {
-            history[start..].to_vec()
-        };
-
-        // Nonempty records only come from a nonempty history, whose
-        // observation is `Exact`.
-        Ok(StreamSlice::new(records, at).expect("nonempty records imply an Exact observation"))
+        let at = root.head(&self.category, &id.stream_key());
+        let records = history
+            .into_iter()
+            .filter(|entry| from.is_none_or(|start| entry.position() >= start))
+            .collect();
+        Ok(StreamSlice::new(records, at).expect("nonempty entries imply an Exact observation"))
     }
 
     async fn load_stream_page(
@@ -346,28 +338,15 @@ where
         limit: usize,
     ) -> Result<StreamSlice<E>, Self::Error> {
         let root = self.root.lock().expect("event store lock poisoned");
-        let history = stream_records(&root, &self.category, &id.stream_key());
+        let history = stream_entries(&root, &self.category, &id.stream_key());
 
-        let at = version_of(history.len() as u64);
-        // 1-based inclusive positions become 0-based indexes clamped
-        // onto the tail: a reversed range or a bound past the head
-        // lands on an empty span, so neither needs a case of its own,
-        // and a zero limit reads the same empty page.
-        let start = (range.start().get() - 1).min(history.len() as u64);
-        let end = range.end().get().min(history.len() as u64);
-        let records = if limit == 0 || start >= end {
-            Vec::new()
-        } else {
-            history[start as usize..end as usize]
-                .iter()
-                .take(limit)
-                .cloned()
-                .collect()
-        };
-
-        // Nonempty records only come from a nonempty history, whose
-        // observation is `Exact`.
-        Ok(StreamSlice::new(records, at).expect("nonempty records imply an Exact observation"))
+        let at = root.head(&self.category, &id.stream_key());
+        let records = history
+            .into_iter()
+            .filter(|entry| range.contains(&entry.position()))
+            .take(limit)
+            .collect();
+        Ok(StreamSlice::new(records, at).expect("nonempty entries imply an Exact observation"))
     }
 
     async fn load_category(
@@ -382,10 +361,16 @@ where
             .filter(|stored| stored.category == self.category)
             .map(|stored| {
                 let id = Self::Id::parse_key(&stored.key).map_err(LoadError::InvalidKey)?;
-                Ok(CategoryEvent {
+                Ok(CategoryEvent::new(
                     id,
-                    event: stored_event(&stored.payload),
-                })
+                    StreamEntry::new(
+                        stored.position,
+                        RecordedEvent::keyed(
+                            stored_event(&stored.payload),
+                            stored.metadata.clone(),
+                        ),
+                    ),
+                ))
             })
             .collect()
     }

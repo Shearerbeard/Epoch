@@ -473,9 +473,9 @@ where
         effect_keys: &[RenderedIntentKey],
     ) -> Result<(), Error<Fold::Error, Feed::Error, Outbox::Error, Handle::Error>> {
         let key_present = match self.outbox.load_stream(&self.saga_key).await {
-            Ok(StreamState::Present(batch)) => batch.records().iter().any(|record| {
+            Ok(StreamState::Present(history)) => history.entries().iter().any(|entry| {
                 matches!(
-                    record.event(),
+                    entry.record().event(),
                     Record::Intent { intent, .. } if effect_keys.contains(intent)
                 )
             }),

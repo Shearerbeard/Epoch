@@ -63,12 +63,12 @@ async fn a_cancelled_transact_still_commits_the_batch() {
 
         assert_eq!(
             kids.load_stream(&kid).await.expect("load succeeds"),
-            StreamState::Present(kid_event()),
+            StreamState::Present(crate::streams::spec::expected_history(kid_event())),
             "the kid write committed"
         );
         assert_eq!(
             chores.load_stream(&chore).await.expect("load succeeds"),
-            StreamState::Present(chore_event()),
+            StreamState::Present(crate::streams::spec::expected_history(chore_event())),
             "the chore write committed: the whole batch, nothing partial"
         );
     })

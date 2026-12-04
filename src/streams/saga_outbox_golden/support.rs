@@ -506,7 +506,11 @@ where
     E: Event + Clone + Send + Sync + fmt::Debug + 'static,
 {
     match store.load_stream(id).await.expect("load succeeds") {
-        StreamState::Present(batch) => batch.into_records(),
+        StreamState::Present(history) => history
+            .into_entries()
+            .into_iter()
+            .map(|entry| entry.into_parts().1)
+            .collect(),
         StreamState::Missing => Vec::new(),
     }
 }
@@ -564,7 +568,7 @@ where
         .await
         .expect("load succeeds")
     {
-        StreamState::Present(batch) => batch.records().len(),
+        StreamState::Present(history) => history.entries().len(),
         StreamState::Missing => 0,
     }
 }

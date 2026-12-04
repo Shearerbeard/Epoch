@@ -47,9 +47,9 @@ use tokio_postgres::{NoTls, Row};
 use crate::decider::Event;
 
 use super::{
-    batch::expectation_satisfied, AppendError, CategoryEvent, EventBatch, EventMetadata,
-    EventStreams, ExpectedVersion, LoadError, RecordedEvent, StreamId, StreamSequence, StreamSlice,
-    StreamState, StreamVersion, VersionConflict,
+    batch::expectation_satisfied, AppendError, CategoryEvent, EventBatch, EventStreams,
+    ExpectedVersion, LoadError, RecordedEvent, StreamId, StreamSequence, StreamSlice, StreamState,
+    StreamVersion, VersionConflict,
 };
 
 mod batch;
@@ -169,7 +169,7 @@ impl<Id, E> PgEventStreams<Id, E> {
         let conn = self.pool.get().await?;
         Ok(conn
             .query(
-                "SELECT stream_key, event_data FROM stream_events \
+                "SELECT stream_key, sequence, event_data, event_metadata FROM stream_events \
                  WHERE category = $1 \
                  ORDER BY global_sequence ASC",
                 &[&self.category],
@@ -263,20 +263,27 @@ fn stored_position(raw: i64) -> u64 {
     u64::try_from(raw).expect("stored sequences are non-negative")
 }
 
-/// Rows to records, each with the envelope stored beside it.
-fn decode_records<'a, E>(
-    rows: impl IntoIterator<Item = &'a Row>,
-) -> Result<Vec<RecordedEvent<E>>, serde_json::Error>
+fn decode_entry<E>(row: &Row) -> Result<super::StreamEntry<E>, serde_json::Error>
 where
     E: DeserializeOwned,
 {
-    rows.into_iter()
-        .map(|row| {
-            let event = serde_json::from_value(row.get("event_data"))?;
-            let metadata: EventMetadata = serde_json::from_value(row.get("event_metadata"))?;
-            Ok(RecordedEvent::keyed(event, metadata))
-        })
-        .collect()
+    let position = StreamSequence::new(stored_position(row.get("sequence")))
+        .expect("stored positions are nonzero");
+    let event = serde_json::from_value(row.get("event_data"))?;
+    let metadata = serde_json::from_value(row.get("event_metadata"))?;
+    Ok(super::StreamEntry::new(
+        position,
+        RecordedEvent::keyed(event, metadata),
+    ))
+}
+
+fn decode_entries<'a, E>(
+    rows: impl IntoIterator<Item = &'a Row>,
+) -> Result<Vec<super::StreamEntry<E>>, serde_json::Error>
+where
+    E: DeserializeOwned,
+{
+    rows.into_iter().map(decode_entry).collect()
 }
 
 impl<Id, E> EventStreams<E> for PgEventStreams<Id, E>
@@ -292,19 +299,19 @@ where
         let conn = self.pool.get().await?;
         let rows = conn
             .query(
-                "SELECT event_data, event_metadata FROM stream_events \
+                "SELECT sequence, event_data, event_metadata FROM stream_events \
                  WHERE category = $1 AND stream_key = $2 \
                  ORDER BY sequence ASC",
                 &[&self.category, &key],
             )
             .await?;
 
-        let records = decode_records(&rows)?;
+        let records = decode_entries(&rows)?;
         if records.is_empty() {
             Ok(StreamState::Missing)
         } else {
             Ok(StreamState::Present(
-                EventBatch::from_records(records).expect("records were checked nonempty"),
+                super::StreamHistory::new(records).expect("entries were checked nonempty"),
             ))
         }
     }
@@ -351,7 +358,7 @@ where
 
         // Rows only exist for a stream whose observation is `Exact`.
         Ok(
-            StreamSlice::new(decode_records(in_range)?, version_of(stored_position(head)))
+            StreamSlice::new(decode_entries(in_range)?, version_of(stored_position(head)))
                 .expect("in-range rows imply an Exact observation"),
         )
     }
@@ -416,7 +423,7 @@ where
 
         // Rows only exist for a stream whose observation is `Exact`.
         Ok(
-            StreamSlice::new(decode_records(in_range)?, version_of(stored_position(head)))
+            StreamSlice::new(decode_entries(in_range)?, version_of(stored_position(head)))
                 .expect("in-range rows imply an Exact observation"),
         )
     }
@@ -432,10 +439,10 @@ where
             .map(|row| {
                 let id =
                     Self::Id::parse_key(row.get("stream_key")).map_err(LoadError::InvalidKey)?;
-                let event = serde_json::from_value(row.get("event_data"))
+                let entry = decode_entry(row)
                     .map_err(PgStreamsError::Serialization)
                     .map_err(LoadError::Backend)?;
-                Ok(CategoryEvent { id, event })
+                Ok(CategoryEvent::new(id, entry))
             })
             .collect()
     }
@@ -787,8 +794,11 @@ mod tests {
                 .await
                 .expect("page load succeeds");
             assert_eq!(
-                from_ceiling.records(),
-                batch.records(),
+                from_ceiling.entries(),
+                [super::super::StreamEntry::new(
+                    ceiling,
+                    batch.into_records().pop().expect("one event")
+                )],
                 "a page starting at the ceiling delivers the pinned event"
             );
             assert_eq!(
@@ -796,13 +806,32 @@ mod tests {
                 StreamVersion::Exact(ceiling),
                 "a page starting at the ceiling observes the ceiling as the head"
             );
+            let tail = store
+                .load_stream_from(&key, Some(ceiling))
+                .await
+                .expect("tail");
+            assert_eq!(tail.entries(), from_ceiling.entries());
+            let full = store.load_stream(&key).await.expect("full stream");
+            assert_eq!(full.version(), StreamVersion::Exact(ceiling));
+            match full {
+                StreamState::Present(history) => {
+                    assert_eq!(history.entries(), from_ceiling.entries())
+                }
+                StreamState::Missing => panic!("the stream exists"),
+            }
+            let category_entries = store.load_category().await.expect("category");
+            let stored = category_entries
+                .iter()
+                .find(|entry| entry.id() == &key)
+                .expect("stored stream");
+            assert_eq!(stored.entry(), &from_ceiling.entries()[0]);
 
             let from_one_past = store
                 .load_stream_page(&key, one_past..=upper, 1)
                 .await
                 .expect("page load succeeds");
             assert!(
-                from_one_past.records().is_empty(),
+                from_one_past.entries().is_empty(),
                 "a page starting past the ceiling reads nothing"
             );
             assert_eq!(

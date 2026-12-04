@@ -23,10 +23,23 @@ use crate::decider::Event;
 
 use super::{
     AppendError, EventBatch, EventMetadata, EventStreams, ExpectedVersion, RecordedEvent,
-    StreamSequence, StreamState, StreamVersion,
+    StreamEntry, StreamHistory, StreamSequence, StreamState, StreamVersion,
 };
 
 const RACE_ITERATIONS: usize = 20;
+
+/// Expected positions must not depend on the backend's append result.
+pub fn expected_history<E>(batch: EventBatch<E>) -> StreamHistory<E> {
+    StreamHistory::new(
+        batch
+            .into_records()
+            .into_iter()
+            .enumerate()
+            .map(|(index, record)| StreamEntry::new(seq(index as u64 + 1), record))
+            .collect(),
+    )
+    .expect("an event batch is nonempty")
+}
 
 /// Flash-sale contenders: at least 8, strictly more than the stock.
 const FLASH_SALE_CONTENDERS: usize = 8;
@@ -268,10 +281,6 @@ pub async fn flash_sale_sells_exactly_the_stock<S, E>(
     }
 }
 
-/// A keyed append's stored envelope is the envelope both load paths
-/// hand back: the full load returns the batch intact and the slice
-/// carries the same records. A backend must not rebuild a loaded
-/// record with an empty envelope when storage holds a keyed one.
 pub async fn a_keyed_append_loads_back_with_its_envelope<S, E>(
     store: S,
     make_id: impl Fn(&str) -> S::Id,
@@ -292,7 +301,7 @@ pub async fn a_keyed_append_loads_back_with_its_envelope<S, E>(
 
     assert_eq!(
         store.load_stream(&id).await.expect("load succeeds"),
-        StreamState::Present(batch.clone()),
+        StreamState::Present(expected_history(batch.clone())),
         "the full load returns the stored envelope"
     );
     let slice = store
@@ -300,8 +309,8 @@ pub async fn a_keyed_append_loads_back_with_its_envelope<S, E>(
         .await
         .expect("slice load succeeds");
     assert_eq!(
-        slice.records(),
-        batch.records(),
+        slice.entries(),
+        expected_history(batch).entries(),
         "the slice carries the stored envelope"
     );
 }
@@ -333,8 +342,9 @@ pub async fn a_slice_reads_from_the_cursor_to_the_head<S, E>(
         .await
         .expect("seed append succeeds");
 
-    let whole = batch.records();
-    let reads: [(Option<u64>, &[RecordedEvent<E>]); 5] = [
+    let expected = expected_history(batch);
+    let whole = expected.entries();
+    let reads: [(Option<u64>, &[StreamEntry<E>]); 5] = [
         (None, whole),
         (Some(1), whole),
         (Some(2), &whole[1..]),
@@ -351,7 +361,7 @@ pub async fn a_slice_reads_from_the_cursor_to_the_head<S, E>(
             .await
             .expect("slice load succeeds");
         assert_eq!(
-            (slice.at(), slice.records()),
+            (slice.at(), slice.entries()),
             (head_at(3), expected),
             "the slice holds exactly the cursor's events, observed at the head (cursor {cursor:?})"
         );
@@ -368,7 +378,7 @@ pub async fn a_slice_reads_from_the_cursor_to_the_head<S, E>(
         .await
         .expect("slice load succeeds");
     assert!(
-        slice.records().is_empty(),
+        slice.entries().is_empty(),
         "a slice over a missing stream carries nothing"
     );
     assert_eq!(
@@ -398,9 +408,13 @@ pub async fn a_category_read_round_trips_ids_in_append_order<S, E>(
         (&second, ExpectedVersion::NoStream, make_event(2), 1),
         (&first, ExpectedVersion::Exact(one), make_event(3), 2),
     ];
-    for (stream, expectation, event, lands_at) in appends {
+    for (slot, (stream, expectation, event, lands_at)) in appends.into_iter().enumerate() {
+        let mut metadata = EventMetadata::new();
+        metadata.insert("slot", slot.to_string());
+        let batch = EventBatch::from_records(vec![RecordedEvent::keyed(event, metadata)])
+            .expect("one event");
         let landed = store
-            .append(expectation, stream, &one_event_batch(event))
+            .append(expectation, stream, &batch)
             .await
             .expect("the append succeeds");
         assert_eq!(
@@ -424,8 +438,14 @@ pub async fn a_category_read_round_trips_ids_in_append_order<S, E>(
     for (index, (returned, (id, event))) in category.iter().zip(expected).enumerate() {
         assert_eq!(returned.id, *id, "returned id {index} is the appended id");
         assert_eq!(
-            returned.event, event,
+            returned.entry().record().event(),
+            &event,
             "returned event {index} is the appended event"
+        );
+        assert_eq!(returned.entry().position(), seq([1, 1, 2][index]));
+        assert_eq!(
+            returned.entry().record().metadata().get("slot"),
+            Some(index.to_string().as_str())
         );
     }
 }
@@ -494,12 +514,12 @@ pub async fn a_slice_read_during_a_rival_append_stays_one_view<S, E>(
             .expect("the rival's append succeeds");
         assert_eq!(appended.get(), 3, "the rival lands at sequence 3");
 
-        let seed_tail = vec![RecordedEvent::new(make_event(2))];
+        let seed_tail = vec![StreamEntry::new(seq(2), RecordedEvent::new(make_event(2)))];
         let raced_tail = vec![
-            RecordedEvent::new(make_event(2)),
-            RecordedEvent::new(make_event(3)),
+            StreamEntry::new(seq(2), RecordedEvent::new(make_event(2))),
+            StreamEntry::new(seq(3), RecordedEvent::new(make_event(3))),
         ];
-        match (slice.at(), slice.records()) {
+        match (slice.at(), slice.entries()) {
             (at, records) if records == seed_tail.as_slice() => {
                 assert_eq!(at, head_at(2), "the seed tail is observed at the seed head");
             }
@@ -517,10 +537,10 @@ pub async fn a_slice_read_during_a_rival_append_stays_one_view<S, E>(
 
         assert_eq!(
             store.load_stream(&id).await.expect("load succeeds"),
-            StreamState::Present(
+            StreamState::Present(expected_history(
                 EventBatch::new(vec![make_event(1), make_event(2), make_event(3)])
-                    .expect("three events are nonempty"),
-            ),
+                    .expect("three events are nonempty")
+            ),),
             "the stream finally holds the seed and the rival's event"
         );
     }
@@ -554,7 +574,8 @@ pub async fn a_page_reads_exactly_the_requested_bounds<S, E>(
         .await
         .expect("seed append succeeds");
 
-    let whole = batch.records();
+    let expected = expected_history(batch);
+    let whole = expected.entries();
     let reads: [ExpectedPage<'_, E>; 10] = [
         (seq(1)..=seq(5), 5, whole),
         (seq(1)..=seq(5), 3, &whole[..3]),
@@ -573,7 +594,7 @@ pub async fn a_page_reads_exactly_the_requested_bounds<S, E>(
             .await
             .expect("page load succeeds");
         assert_eq!(
-            (page.at(), page.records()),
+            (page.at(), page.entries()),
             (head_at(5), expected),
             "page {index} holds exactly its bounds' events, observed at the head"
         );
@@ -585,7 +606,7 @@ pub async fn a_page_reads_exactly_the_requested_bounds<S, E>(
         .await
         .expect("page load succeeds");
     assert!(
-        page.records().is_empty(),
+        page.entries().is_empty(),
         "a page over a missing stream carries nothing"
     );
     assert_eq!(
@@ -595,15 +616,6 @@ pub async fn a_page_reads_exactly_the_requested_bounds<S, E>(
     );
 }
 
-/// Checks consumer-shaped paging: a lagging projection pages a dense
-/// backlog, carrying its requested upper bound on the first page and
-/// the endpoint captured from that page's observation on every later
-/// one. A rival append landing inside the originally requested range
-/// but beyond the captured endpoint does not extend the replay: the
-/// later pages observe the moved head yet return no event past the
-/// endpoint. The dense-stream assumption is exercised as written - the
-/// next page starts at the prior page's requested start plus its
-/// returned count, never at the observed head.
 pub async fn a_consumer_pages_a_backlog_to_a_captured_endpoint<S, E>(
     store: S,
     rival: S,
@@ -635,7 +647,8 @@ pub async fn a_consumer_pages_a_backlog_to_a_captured_endpoint<S, E>(
         .append(ExpectedVersion::NoStream, &id, &batch)
         .await
         .expect("seed append succeeds");
-    let backlog = batch.records();
+    let expected = expected_history(batch);
+    let backlog = expected.entries();
 
     // The first page carries the requested upper bound, and its
     // observation fixes the replay endpoint.
@@ -653,13 +666,19 @@ pub async fn a_consumer_pages_a_backlog_to_a_captured_endpoint<S, E>(
         "the first page's observation fixes the endpoint at the backlog's head"
     );
     assert_eq!(
-        first.records(),
+        first.entries(),
         &backlog[..PAGE_SIZE],
         "the first page holds exactly the opening page, envelopes included"
     );
-    let first_count = first.records().len();
+    let first_count = first.entries().len();
     let mut replayed = first_count;
-    let mut next_start = 1 + first_count as u64;
+    let mut next_start = first
+        .entries()
+        .last()
+        .expect("the first page is nonempty")
+        .position()
+        .get()
+        + 1;
 
     // The rival lands inside the originally requested range, beyond the
     // captured endpoint, before the consumer's later pages run.
@@ -692,22 +711,24 @@ pub async fn a_consumer_pages_a_backlog_to_a_captured_endpoint<S, E>(
             head_at(BACKLOG + 1),
             "every later page observes the moved head"
         );
-        let count = page.records().len();
+        let count = page.entries().len();
         if count == 0 {
             // An empty page ends catch-up.
             break;
         }
         assert_eq!(
-            page.records(),
+            page.entries(),
             &backlog[replayed..replayed + count],
             "each later page holds the backlog's next stretch, never the rival's event"
         );
         replayed += count;
-        // Check completion on the dense page's own last position,
-        // before advancing, so an endpoint at u64::MAX cannot overflow.
-        let through = next_start
-            .checked_add(count as u64 - 1)
-            .expect("a page bounded by the endpoint cannot overflow past it");
+        // Checking completion before incrementing avoids overflow at the largest position.
+        let through = page
+            .entries()
+            .last()
+            .expect("the page is nonempty")
+            .position()
+            .get();
         if through >= endpoint {
             break;
         }
@@ -727,8 +748,11 @@ pub async fn a_consumer_pages_a_backlog_to_a_captured_endpoint<S, E>(
         .await
         .expect("page load succeeds");
     assert_eq!(
-        tail.records(),
-        beyond_batch.records(),
+        tail.entries(),
+        [StreamEntry::new(
+            seq(BACKLOG + 1),
+            beyond_batch.into_records().pop().expect("one record")
+        )],
         "the rival's event pages on its own, beyond the endpoint"
     );
 }
@@ -796,12 +820,12 @@ pub async fn a_page_read_during_a_rival_append_stays_one_view<S, E>(
             .expect("the rival's append succeeds");
         assert_eq!(appended.get(), 3, "the rival lands at sequence 3");
 
-        let seed_tail = vec![RecordedEvent::new(make_event(2))];
+        let seed_tail = vec![StreamEntry::new(seq(2), RecordedEvent::new(make_event(2)))];
         let raced_tail = vec![
-            RecordedEvent::new(make_event(2)),
-            RecordedEvent::new(make_event(3)),
+            StreamEntry::new(seq(2), RecordedEvent::new(make_event(2))),
+            StreamEntry::new(seq(3), RecordedEvent::new(make_event(3))),
         ];
-        match (page.at(), page.records()) {
+        match (page.at(), page.entries()) {
             (at, records) if records == seed_tail.as_slice() => {
                 assert_eq!(at, head_at(2), "the seed tail is observed at the seed head");
             }
@@ -869,8 +893,11 @@ pub async fn a_page_selects_before_decoding<S, L, E, F>(
         .await
         .expect("the upper bound excludes the undecodable row");
     assert_eq!(
-        page.records(),
-        vec![RecordedEvent::new(make_object("one"))],
+        page.entries(),
+        vec![StreamEntry::new(
+            seq(1),
+            RecordedEvent::new(make_object("one"))
+        )],
         "the page holds the row the bound admits"
     );
     assert_eq!(page.at(), head_at(3), "the head is observed");
@@ -880,8 +907,11 @@ pub async fn a_page_selects_before_decoding<S, L, E, F>(
         .await
         .expect("the lower bound excludes the undecodable row");
     assert_eq!(
-        page.records(),
-        vec![RecordedEvent::new(make_object("three"))],
+        page.entries(),
+        vec![StreamEntry::new(
+            seq(3),
+            RecordedEvent::new(make_object("three"))
+        )],
         "the page holds the row the bound admits"
     );
 
@@ -890,8 +920,11 @@ pub async fn a_page_selects_before_decoding<S, L, E, F>(
         .await
         .expect("the count limit excludes the undecodable row");
     assert_eq!(
-        page.records(),
-        vec![RecordedEvent::new(make_object("one"))],
+        page.entries(),
+        vec![StreamEntry::new(
+            seq(1),
+            RecordedEvent::new(make_object("one"))
+        )],
         "the page holds the first row the limit admits"
     );
 
@@ -908,7 +941,7 @@ pub async fn a_page_selects_before_decoding<S, L, E, F>(
         .load_stream_page(&id, seq(1)..=seq(3), 0)
         .await
         .expect("a zero limit decodes nothing");
-    assert!(page.records().is_empty(), "no row was selected to decode");
+    assert!(page.entries().is_empty(), "no row was selected to decode");
     assert_eq!(page.at(), head_at(3), "the head is still observed");
 }
 
@@ -936,7 +969,7 @@ fn seq(position: u64) -> StreamSequence {
 type ExpectedPage<'a, E> = (
     std::ops::RangeInclusive<StreamSequence>,
     usize,
-    &'a [RecordedEvent<E>],
+    &'a [StreamEntry<E>],
 );
 
 /// Load a stream that must be present and report its observed position.

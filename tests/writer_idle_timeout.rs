@@ -404,7 +404,9 @@ async fn an_idle_append_holder_is_evicted_and_the_append_fails_as_a_session_faul
             .expect("a fresh append succeeds through the replacement connection");
         assert_eq!(
             store.load_stream(&key).await.expect("load succeeds"),
-            StreamState::Present(EventBatch::new(vec![IdleWriter]).expect("one event is nonempty")),
+            StreamState::Present(epoch::streams::spec::expected_history(
+                EventBatch::new(vec![IdleWriter]).expect("one event is nonempty")
+            )),
             "the stream holds exactly the fresh append's one event"
         );
     })
@@ -503,12 +505,16 @@ async fn an_idle_batch_holder_is_evicted_and_the_transact_fails_as_a_session_fau
             .expect("a fresh transact commits through the replacement connection");
         assert_eq!(
             reader_a.load_stream(&key_a).await.expect("load succeeds"),
-            StreamState::Present(EventBatch::new(vec![IdleWriter]).expect("one event is nonempty")),
+            StreamState::Present(epoch::streams::spec::expected_history(
+                EventBatch::new(vec![IdleWriter]).expect("one event is nonempty")
+            )),
             "the first stream holds exactly its one event"
         );
         assert_eq!(
             reader_b.load_stream(&key_b).await.expect("load succeeds"),
-            StreamState::Present(EventBatch::new(vec![IdleWriter]).expect("one event is nonempty")),
+            StreamState::Present(epoch::streams::spec::expected_history(
+                EventBatch::new(vec![IdleWriter]).expect("one event is nonempty")
+            )),
             "the second stream holds exactly its one event"
         );
     })

@@ -232,74 +232,105 @@ impl<E> EventBatch<E> {
     }
 }
 
-/// A full stream load: either the stream does not exist, or it has at
-/// least one event. Under ADR 0003's semantics a full load's version
-/// IS its event count, so `Present` carries no separate position: the
-/// one-event-at-sequence-99 state is structurally unrepresentable.
+/// An event's stream-local position and recorded payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamEntry<E> {
+    position: StreamSequence,
+    record: RecordedEvent<E>,
+}
+
+impl<E> StreamEntry<E> {
+    pub fn new(position: StreamSequence, record: RecordedEvent<E>) -> Self {
+        Self { position, record }
+    }
+
+    pub fn position(&self) -> StreamSequence {
+        self.position
+    }
+
+    pub fn record(&self) -> &RecordedEvent<E> {
+        &self.record
+    }
+
+    pub fn into_parts(self) -> (StreamSequence, RecordedEvent<E>) {
+        (self.position, self.record)
+    }
+}
+
+/// A nonempty stream history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamHistory<E>(Vec<StreamEntry<E>>);
+
+impl<E> StreamHistory<E> {
+    pub fn new(entries: Vec<StreamEntry<E>>) -> Result<Self, EmptyHistory> {
+        if entries.is_empty() {
+            Err(EmptyHistory)
+        } else {
+            Ok(Self(entries))
+        }
+    }
+
+    pub fn entries(&self) -> &[StreamEntry<E>] {
+        &self.0
+    }
+
+    pub fn into_entries(self) -> Vec<StreamEntry<E>> {
+        self.0
+    }
+}
+
+/// A stream history without entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("a stream history must contain at least one entry")]
+pub struct EmptyHistory;
+
+/// A full stream read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamState<E> {
-    /// The stream has no events; loads answer this, never an error
-    /// (ADR 0003).
     Missing,
-    /// The stream exists: its full history, oldest first.
-    Present(EventBatch<E>),
+    Present(StreamHistory<E>),
 }
 
 impl<E> StreamState<E> {
-    /// The stream's position: `NoStream` when missing, otherwise the
-    /// 1-based count of its history.
+    /// Return the final entry's position, or `NoStream` for a missing stream.
     pub fn version(&self) -> StreamVersion {
         match self {
             StreamState::Missing => StreamVersion::NoStream,
-            StreamState::Present(batch) => {
-                // EventBatch::new rejects empty batches, so a present
-                // stream always holds at least one event and its count
-                // is a valid 1-based sequence; the Err arm is unreachable.
-                match StreamSequence::new(batch.0.len() as u64) {
-                    Ok(seq) => StreamVersion::Exact(seq),
-                    Err(ZeroSequence) => StreamVersion::NoStream,
-                }
+            StreamState::Present(history) => {
+                StreamVersion::Exact(history.0.last().expect("a history is nonempty").position())
             }
         }
     }
 }
 
-/// An incremental read: the records at or after the requested position
-/// (inclusive, matching the existing PostgreSQL and ESDB contract) and
-/// the stream's observed position, each record carrying the envelope
-/// its append stored. Empty `records` with an `Exact` position is
-/// valid (a cursor past the tail reads nothing); nonempty records on a
-/// `NoStream` observation is rejected at construction.
+/// A stream's selected entries and observed head.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamSlice<E> {
-    records: Vec<RecordedEvent<E>>,
+    entries: Vec<StreamEntry<E>>,
     at: StreamVersion,
 }
 
 impl<E> StreamSlice<E> {
-    /// Assemble a slice; rejects records claimed from a stream the
-    /// observation says does not exist.
-    pub fn new(records: Vec<RecordedEvent<E>>, at: StreamVersion) -> Result<Self, MisshapenSlice> {
-        if matches!(at, StreamVersion::NoStream) && !records.is_empty() {
+    /// Reject entries paired with a `NoStream` observation.
+    pub fn new(entries: Vec<StreamEntry<E>>, at: StreamVersion) -> Result<Self, MisshapenSlice> {
+        if matches!(at, StreamVersion::NoStream) && !entries.is_empty() {
             Err(MisshapenSlice)
         } else {
-            Ok(Self { records, at })
+            Ok(Self { entries, at })
         }
     }
 
-    /// The records in the requested range, oldest first.
-    pub fn records(&self) -> &[RecordedEvent<E>] {
-        &self.records
+    pub fn entries(&self) -> &[StreamEntry<E>] {
+        &self.entries
     }
 
-    /// The stream position observed by the read.
+    /// Return the observed stream head, not the last selected entry's position.
     pub fn at(&self) -> StreamVersion {
         self.at
     }
 
-    /// Consume the slice.
-    pub fn into_parts(self) -> (Vec<RecordedEvent<E>>, StreamVersion) {
-        (self.records, self.at)
+    pub fn into_parts(self) -> (Vec<StreamEntry<E>>, StreamVersion) {
+        (self.entries, self.at)
     }
 }
 
@@ -309,9 +340,7 @@ impl<E> StreamSlice<E> {
 #[error("a slice cannot carry events from a stream observed as NoStream")]
 pub struct MisshapenSlice;
 
-/// One event of a category read, carrying the typed id of the stream
-/// it belongs to (ADR 0004: category reads return typed ids). The
-/// bounds are on the type so an unaddressable record cannot be built.
+/// A typed stream id and its positioned entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CategoryEvent<Id, E>
 where
@@ -319,7 +348,25 @@ where
     E: Event,
 {
     pub id: Id,
-    pub event: E,
+    entry: StreamEntry<E>,
+}
+
+impl<Id: StreamId, E: Event> CategoryEvent<Id, E> {
+    pub fn new(id: Id, entry: StreamEntry<E>) -> Self {
+        Self { id, entry }
+    }
+
+    pub fn id(&self) -> &Id {
+        &self.id
+    }
+
+    pub fn entry(&self) -> &StreamEntry<E> {
+        &self.entry
+    }
+
+    pub fn into_parts(self) -> (Id, StreamEntry<E>) {
+        (self.id, self.entry)
+    }
 }
 
 /// A failed optimistic version check: the writer's assertion against

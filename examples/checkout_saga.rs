@@ -425,7 +425,11 @@ mod checkout {
 
     fn records<E>(state: StreamState<E>) -> Vec<RecordedEvent<E>> {
         match state {
-            StreamState::Present(batch) => batch.into_records(),
+            StreamState::Present(history) => history
+                .into_entries()
+                .into_iter()
+                .map(|entry| entry.into_parts().1)
+                .collect(),
             StreamState::Missing => Vec::new(),
         }
     }
