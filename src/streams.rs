@@ -232,6 +232,55 @@ impl<E> EventBatch<E> {
     }
 }
 
+/// An event's stream-local position and recorded payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamEntry<E> {
+    position: StreamSequence,
+    record: RecordedEvent<E>,
+}
+
+impl<E> StreamEntry<E> {
+    pub fn new(position: StreamSequence, record: RecordedEvent<E>) -> Self {
+        Self { position, record }
+    }
+
+    pub fn position(&self) -> StreamSequence {
+        self.position
+    }
+
+    pub fn record(&self) -> &RecordedEvent<E> {
+        &self.record
+    }
+
+    pub fn into_parts(self) -> (StreamSequence, RecordedEvent<E>) {
+        (self.position, self.record)
+    }
+}
+
+/// A nonempty stream history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamHistory<E>(Vec<StreamEntry<E>>);
+
+impl<E> StreamHistory<E> {
+    #[expect(unused_variables, reason = "todo!() body; filled by E45")]
+    pub fn new(entries: Vec<StreamEntry<E>>) -> Result<Self, EmptyHistory> {
+        todo!()
+    }
+
+    pub fn entries(&self) -> &[StreamEntry<E>] {
+        &self.0
+    }
+
+    pub fn into_entries(self) -> Vec<StreamEntry<E>> {
+        self.0
+    }
+}
+
+/// A stream history without entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("a stream history must contain at least one entry")]
+pub struct EmptyHistory;
+
 /// A full stream load: either the stream does not exist, or it has at
 /// least one event. Under ADR 0003's semantics a full load's version
 /// IS its event count, so `Present` carries no separate position: the
