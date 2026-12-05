@@ -224,7 +224,9 @@ where
                 .map_err(SqliteRepositoryError::Serialization)
                 .map_err(VersionedRepositoryError::RepoErr)?;
             events.push(event);
-            pos = RepositoryVersion::Exact(SqliteVersion::from(sequence));
+            pos = RepositoryVersion::Exact(
+                SqliteVersion::try_from(sequence).expect("events.sequence is CHECK (sequence > 0)"),
+            );
         }
 
         Ok((events, pos))
@@ -286,7 +288,10 @@ where
                 let current_version = if current_sequence == 0 {
                     RepositoryVersion::NoStream
                 } else {
-                    RepositoryVersion::Exact(SqliteVersion::from(current_sequence))
+                    RepositoryVersion::Exact(
+                        SqliteVersion::try_from(current_sequence)
+                            .expect("events.sequence is CHECK (sequence > 0)"),
+                    )
                 };
 
                 let conflict = match expected {
@@ -322,7 +327,10 @@ where
                 }
 
                 tx.commit().map_err(repo_err)?;
-                Ok(RepositoryVersion::Exact(SqliteVersion::from(next_sequence)))
+                Ok(RepositoryVersion::Exact(
+                    SqliteVersion::try_from(next_sequence)
+                        .expect("appending starts at 1, so the next sequence is positive"),
+                ))
             })
             .await;
 
@@ -395,9 +403,9 @@ mod tests {
         // Reads are inclusive of the given position, so the empty
         // result needs a position past the stream's head.
         let past_the_end = match version {
-            RepositoryVersion::Exact(v) => {
-                RepositoryVersion::Exact(SqliteVersion::from(v.sequence() + 1))
-            }
+            RepositoryVersion::Exact(v) => RepositoryVersion::Exact(
+                SqliteVersion::try_from(v.sequence() + 1).expect("sequence after a positive head"),
+            ),
             other => other,
         };
 
@@ -449,7 +457,7 @@ mod tests {
         }
 
         // A stale Exact expectation conflicts with the actual head.
-        let stale = RepositoryVersion::Exact(SqliteVersion::from(7));
+        let stale = RepositoryVersion::Exact(SqliteVersion::try_from(7).expect("7 is positive"));
         let res = repo.append(&stale, &stream_id, &one_event("Stella")).await;
         match res {
             Err(VersionedRepositoryError::VersionConflict(diff)) => {
