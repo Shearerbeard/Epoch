@@ -32,6 +32,7 @@
 //! `Journal` impls at the bottom are the only backend-specific code;
 //! every command runs through the generic driver.
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use async_trait::async_trait;
@@ -282,7 +283,7 @@ async fn cmd_reify<J: Journal>(journal: &J, stream: &str) -> Result<(), String> 
 
 enum Backend {
     InMemory,
-    Sqlite { db: String },
+    Sqlite { db: PathBuf },
 }
 
 enum Command {
@@ -310,25 +311,30 @@ enum Parsed {
 
 fn parse_args() -> Result<Parsed, String> {
     let mut backend: Option<Backend> = None;
-    let mut db: Option<String> = None;
+    let mut db: Option<PathBuf> = None;
     let mut positional: Vec<String> = Vec::new();
 
-    let mut argv = std::env::args().skip(1);
+    let mut argv = std::env::args_os().skip(1);
     while let Some(arg) = argv.next() {
-        match arg.as_str() {
-            "--backend" => {
+        match arg.to_str() {
+            Some("--backend") => {
                 let name = argv.next().ok_or("--backend needs a value")?;
-                backend = Some(match name.as_str() {
+                let name = name
+                    .to_str()
+                    .ok_or_else(|| format!("--backend value is not valid UTF-8: {name:?}"))?;
+                backend = Some(match name {
                     "in-memory" | "in_memory" => Backend::InMemory,
-                    "sqlite" => Backend::Sqlite { db: String::new() },
+                    "sqlite" => Backend::Sqlite { db: PathBuf::new() },
                     other => return Err(format!("unknown backend {other:?}\n{USAGE}")),
                 });
             }
-            "--db" => {
-                db = Some(argv.next().ok_or("--db needs a value")?);
+            Some("--db") => {
+                let path = argv.next().ok_or("--db needs a value")?;
+                db = Some(PathBuf::from(path));
             }
-            "-h" | "--help" => return Ok(Parsed::Help),
-            other => positional.push(other.to_owned()),
+            Some("-h") | Some("--help") => return Ok(Parsed::Help),
+            Some(other) => positional.push(other.to_owned()),
+            None => return Err(format!("argument is not valid UTF-8: {arg:?}\n{USAGE}")),
         }
     }
 
@@ -338,7 +344,7 @@ fn parse_args() -> Result<Parsed, String> {
 
     let backend = backend.ok_or(format!("missing --backend\n{USAGE}"))?;
     if let Backend::Sqlite { db } = &backend {
-        if db.is_empty() {
+        if db.as_os_str().is_empty() {
             return Err(format!("the sqlite backend needs --db PATH\n{USAGE}"));
         }
     }
@@ -403,6 +409,8 @@ mod in_memory_setup {
 
 #[cfg(feature = "sqlite")]
 mod sqlite_setup {
+    use std::path::Path;
+
     use epoch::repository::{
         event::VersionedEventRepositoryWithStreams, sqlite::SqliteEventRepository,
     };
@@ -411,13 +419,13 @@ mod sqlite_setup {
 
     pub type Repo = SqliteEventRepository<CounterEvent>;
 
-    pub async fn build(db: &str) -> Result<Repo, String> {
+    pub async fn build(db: &Path) -> Result<Repo, String> {
         let repo = SqliteEventRepository::<CounterEvent>::open(db, STREAM_TYPE)
             .await
-            .map_err(|e| format!("open {db}: {e:?}"))?;
+            .map_err(|e| format!("open {}: {e:?}", db.display()))?;
         repo.migrate()
             .await
-            .map_err(|e| format!("migrate {db}: {e:?}"))?;
+            .map_err(|e| format!("migrate {}: {e:?}", db.display()))?;
         Ok(repo)
     }
 
