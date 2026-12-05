@@ -3,8 +3,10 @@ use std::fmt::Debug;
 use std::marker::PhantomData;
 
 use async_trait::async_trait;
+use redis_om::redis::aio::{Connection, MultiplexedConnection};
+use redis_om::redis::{cmd, pipe, Cmd, ErrorKind};
 use redis_om::RedisError;
-use redis_om::{redis::aio::MultiplexedConnection, Client, StreamModel};
+use redis_om::{Client, FromRedisValue, StreamModel, ToRedisArgs};
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::decider::Event;
@@ -178,7 +180,7 @@ where
     async fn append(
         &mut self,
         version: &RepositoryVersion<RedisVersion>,
-        _stream: &Self::StreamId,
+        stream: &Self::StreamId,
         events: &Vec<E>,
     ) -> Result<
         (Vec<E>, RepositoryVersion<RedisVersion>),
@@ -188,77 +190,207 @@ where
         'a: 'async_trait,
         E: 'async_trait,
     {
-        let mut conn = self
-            .get_connection()
+        // Validate and encode every DTO before any write. MULTI has no
+        // rollback, so a malformed field list after a valid XADD would leave
+        // partial events behind.
+        let prepared = events
+            .iter()
+            .map(|event| {
+                prepare_publish::<SM>(&event.clone().into_dto())
+                    .map_err(RedisRepositoryError::SaveError)
+                    .map_err(VersionedRepositoryError::RepoErr)
+            })
+            .collect::<Result<Vec<Cmd>, _>>()?;
+
+        // A dedicated (not multiplexed) connection is required because
+        // WATCH/MULTI/EXEC is connection state: a multiplexed connection
+        // could interleave another caller's commands between WATCH and EXEC.
+        let mut connection = self
+            .client
+            .get_async_connection()
             .await
             .map_err(RedisRepositoryError::ConnectionError)
             .map_err(VersionedRepositoryError::RepoErr)?;
 
-        match version {
-            RepositoryVersion::Any => {}
-            RepositoryVersion::Exact(v) => {
-                let res = <SM as StreamModel>::range(v.to_string(), "-".to_string(), &mut conn)
-                    .await
-                    .map_err(RedisRepositoryError::ReadError)
-                    .map_err(VersionedRepositoryError::RepoErr)?;
-
-                if res.len() > 1 {
-                    let last_message_id = res.last().unwrap().id.to_owned();
-
-                    return Err(VersionedRepositoryError::VersionConflict(VersionDiff::new(
-                        *version,
-                        RepositoryVersion::Exact(
-                            RedisVersion::try_from(last_message_id.as_ref()).unwrap(),
-                        ),
-                    )));
-                }
-            }
-            RepositoryVersion::NoStream => {
-                let len = <SM as StreamModel>::len(&mut conn)
-                    .await
-                    .map_err(RedisRepositoryError::ReadError)
-                    .map_err(VersionedRepositoryError::RepoErr)?;
-
-                if len > 0 {
-                    return Err(VersionedRepositoryError::VersionConflict(VersionDiff::new(
-                        *version,
-                        RepositoryVersion::StreamExists,
-                    )));
-                }
-            }
-            RepositoryVersion::StreamExists => {
-                let len = <SM as StreamModel>::len(&mut conn)
-                    .await
-                    .map_err(RedisRepositoryError::ReadError)
-                    .map_err(VersionedRepositoryError::RepoErr)?;
-
-                if len == 0 {
-                    return Err(VersionedRepositoryError::VersionConflict(VersionDiff::new(
-                        *version,
-                        RepositoryVersion::NoStream,
-                    )));
-                }
-            }
+        // `Any` has no condition to check, so it neither watches nor retries;
+        // the MULTI/EXEC batch still commits atomically.
+        if matches!(version, RepositoryVersion::Any) {
+            let version = execute_prepared::<DTOErr>(&mut connection, &prepared)
+                .await?
+                .expect("EXEC without a watched key cannot abort");
+            return Ok((events.to_owned(), version));
         }
 
-        let evts = events
-            .iter()
-            .map(|e| e.clone().into_dto())
-            .collect::<Vec<DTO>>();
+        loop {
+            // Watch the physical stream key while the lane head is read. The
+            // lane head itself is decoded in Rust because one stream key holds
+            // many fine-grained lanes.
+            cmd("WATCH")
+                .arg(SM::stream_key())
+                .query_async::<_, String>(&mut connection)
+                .await
+                .map_err(RedisRepositoryError::ConnectionError)
+                .map_err(VersionedRepositoryError::RepoErr)?;
 
-        let mut version = RepositoryVersion::NoStream;
-
-        for e in evts {
-            let version_str = SM::publish(&e, &mut conn).await.map_err(|e| {
-                VersionedRepositoryError::RepoErr(RedisRepositoryError::ConnectionError(e))
-            })?;
-
-            version =
-                RepositoryVersion::Exact(RedisVersion::try_from(version_str.as_str()).unwrap());
+            match append_watched::<SM, DTO, DTOErr>(&mut connection, version, stream, &prepared)
+                .await?
+            {
+                AppendAttempt::Committed(version) => {
+                    return Ok((events.to_owned(), version));
+                }
+                AppendAttempt::Conflict(diff) => {
+                    return Err(VersionedRepositoryError::VersionConflict(diff));
+                }
+                // EXEC aborted because the watched key changed. No command in
+                // the transaction ran, so re-read the lane head and try again.
+                AppendAttempt::WatchInvalidated => {}
+            }
         }
-
-        Ok((events.to_owned(), version))
     }
+}
+
+enum AppendAttempt {
+    Committed(RepositoryVersion<RedisVersion>),
+    Conflict(VersionDiff<RedisVersion>),
+    WatchInvalidated,
+}
+
+/// Build the default publish command; redis-om 0.1 exposes no prepared override.
+fn prepare_publish<SM>(dto: &SM::Data) -> Result<Cmd, RedisError>
+where
+    SM: StreamModel,
+{
+    let args = encoded_publish_args(dto)?;
+
+    let mut command = cmd("XADD");
+    command.arg(SM::stream_key()).arg("*");
+    for arg in args {
+        command.arg(arg.as_slice());
+    }
+    Ok(command)
+}
+
+/// Reject non field/value encodings before MULTI, which cannot roll back.
+fn encoded_publish_args<DTO>(dto: &DTO) -> Result<Vec<Vec<u8>>, RedisError>
+where
+    DTO: ToRedisArgs,
+{
+    let args = dto.to_redis_args();
+    if args.is_empty() || args.len() & 1 != 0 {
+        return Err(RedisError::from((
+            ErrorKind::TypeError,
+            "XADD DTO must encode nonempty field/value pairs",
+        )));
+    }
+    Ok(args)
+}
+
+/// Run the prepared batch; `None` means a watched key changed.
+async fn execute_prepared<DTOErr>(
+    connection: &mut Connection,
+    prepared: &[Cmd],
+) -> Result<
+    Option<RepositoryVersion<RedisVersion>>,
+    VersionedRepositoryError<RedisRepositoryError<DTOErr>, RedisVersion>,
+>
+where
+    DTOErr: Debug + Error,
+{
+    if prepared.is_empty() {
+        return Ok(Some(RepositoryVersion::NoStream));
+    }
+
+    let mut pipeline = pipe();
+    pipeline.atomic();
+    for command in prepared {
+        pipeline.add_command(command.clone());
+    }
+
+    let ids: Option<Vec<String>> = pipeline
+        .query_async(connection)
+        .await
+        .map_err(RedisRepositoryError::ConnectionError)
+        .map_err(VersionedRepositoryError::RepoErr)?;
+
+    let Some(ids) = ids else {
+        return Ok(None);
+    };
+
+    let last_id = ids
+        .last()
+        .expect("a nonempty prepared batch returns one id per XADD");
+    let version = RedisVersion::try_from(last_id.as_str())
+        .map_err(RedisRepositoryError::Version)
+        .map_err(VersionedRepositoryError::RepoErr)?;
+    Ok(Some(RepositoryVersion::Exact(version)))
+}
+
+/// Find the newest id for `stream` in the shared stream key.
+async fn lane_head<SM, DTO, DTOErr>(
+    connection: &mut Connection,
+    stream: &str,
+) -> Result<Option<RedisVersion>, RedisRepositoryError<DTOErr>>
+where
+    SM: StreamModel<Data = DTO>,
+    DTO: WithFineGrainedStreamId + FromRedisValue,
+    DTOErr: Debug + Error,
+{
+    let messages = <SM as StreamModel>::range_all(connection)
+        .await
+        .map_err(RedisRepositoryError::ReadError)?;
+
+    for message in messages {
+        let dto = message
+            .data::<DTO>()
+            .map_err(RedisRepositoryError::ParseDTO)?;
+
+        if dto.fine_grained_eq(stream) {
+            let version = RedisVersion::try_from(message.id.as_str())
+                .map_err(RedisRepositoryError::Version)?;
+            return Ok(Some(version));
+        }
+    }
+
+    Ok(None)
+}
+
+/// Check the lane expectation against the watched head, then run the batch.
+async fn append_watched<SM, DTO, DTOErr>(
+    connection: &mut Connection,
+    expected: &RepositoryVersion<RedisVersion>,
+    stream: &str,
+    prepared: &[Cmd],
+) -> Result<AppendAttempt, VersionedRepositoryError<RedisRepositoryError<DTOErr>, RedisVersion>>
+where
+    SM: StreamModel<Data = DTO>,
+    DTO: WithFineGrainedStreamId + FromRedisValue,
+    DTOErr: Debug + Error,
+{
+    let actual = lane_head::<SM, DTO, DTOErr>(connection, stream)
+        .await
+        .map_err(VersionedRepositoryError::RepoErr)?;
+
+    let conflict = match (*expected, actual) {
+        (RepositoryVersion::Any, _) => None,
+        (RepositoryVersion::Exact(v), Some(head)) if v == head => None,
+        (RepositoryVersion::Exact(_), Some(head)) => Some(RepositoryVersion::Exact(head)),
+        (RepositoryVersion::Exact(_), None) => Some(RepositoryVersion::NoStream),
+        (RepositoryVersion::NoStream, None) => None,
+        (RepositoryVersion::NoStream, Some(head)) => Some(RepositoryVersion::Exact(head)),
+        (RepositoryVersion::StreamExists, Some(_)) => None,
+        (RepositoryVersion::StreamExists, None) => Some(RepositoryVersion::NoStream),
+    };
+
+    if let Some(actual) = conflict {
+        return Ok(AppendAttempt::Conflict(VersionDiff::new(*expected, actual)));
+    }
+
+    let executed = execute_prepared::<DTOErr>(connection, prepared).await?;
+
+    Ok(match executed {
+        Some(version) => AppendAttempt::Committed(version),
+        None => AppendAttempt::WatchInvalidated,
+    })
 }
 
 #[cfg(test)]
@@ -300,6 +432,18 @@ mod tests {
 
         // Run both tests in sequence because we cannot specify a stream identifier per test in redis
         let _ = versioned_event_repository_with_streams_spec(event_repository.clone()).await;
-        let _ = versioned_event_repository_with_streams_occ_spec(event_repository).await;
+
+        // The OCC spec generates User IDs from 1 again; give it a freshly
+        // trimmed physical key so it does not inherit the generic spec's lanes.
+        let occ_client = client_from_environment().await;
+        let occ_repository =
+            RedisStreamsEventRepository::<TestUserEventDTOManager, TestUserEventDTO>::new(
+                &occ_client,
+            );
+        let _ = versioned_event_repository_with_streams_occ_spec(occ_repository).await;
     }
 }
+
+#[cfg(test)]
+#[path = "versioned_event_occ.rs"]
+mod occ_tests;

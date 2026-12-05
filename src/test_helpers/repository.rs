@@ -15,7 +15,7 @@ use crate::{
     decider::Event,
     repository::{
         event::VersionedEventRepositoryWithStreams, state::VersionedStateRepository,
-        RepositoryVersion,
+        RepositoryVersion, VersionedRepositoryError,
     },
     strategies::{LoadDecideAppend, StateFromEventRepository, StreamState},
     test_helpers::{
@@ -92,11 +92,13 @@ pub(crate) async fn versioned_event_repository_with_streams_spec<
 
     let res = event_repository.load(None).await;
 
-    let events_combined: Vec<UserEvent> = events1.into_iter().chain(events2.into_iter()).collect();
+    let events_combined: Vec<UserEvent> = events1.iter().chain(events2.iter()).cloned().collect();
     assert_matches!(res, Ok((v, RepositoryVersion::Exact(_))) if v == events_combined);
 
-    let res = event_repository.load(Some(&id_1)).await;
-    let version = res.unwrap().1;
+    let (_, old_lane_version) = event_repository
+        .load(Some(&id_1))
+        .await
+        .expect("lane loads");
 
     let new_events = vec![UserEvent::UserNameUpdated(
         1,
@@ -104,18 +106,43 @@ pub(crate) async fn versioned_event_repository_with_streams_spec<
     )];
 
     let res = event_repository
-        .append(&version, &id_1, &new_events)
+        .append(&old_lane_version, &id_1, &new_events)
         .await
         .expect("Success");
 
-    let version = res.1;
+    let new_lane_version = res.1;
 
     let (latest_events, _) = event_repository
-        .load_from_version(&version, Some(&id_1))
+        .load_from_version(&new_lane_version, Some(&id_1))
         .await
         .expect("load success");
 
     assert_eq!(latest_events.first().unwrap(), new_events.first().unwrap());
+
+    // A stale exact expectation must conflict and leave the lane unchanged.
+    let stale_events = vec![UserEvent::UserNameUpdated(
+        1,
+        UserName::try_from("Mike3").expect("Name is valid"),
+    )];
+    let res = event_repository
+        .append(&old_lane_version, &id_1, &stale_events)
+        .await;
+    assert_matches!(
+        res,
+        Err(VersionedRepositoryError::VersionConflict(_)),
+        "stale exact version must conflict"
+    );
+
+    let (persisted, persisted_version) = event_repository
+        .load(Some(&id_1))
+        .await
+        .expect("lane loads");
+    let expected: Vec<UserEvent> = events1.iter().chain(new_events.iter()).cloned().collect();
+    assert_eq!(persisted, expected, "stale append wrote nothing");
+    assert_eq!(
+        persisted_version, new_lane_version,
+        "lane head is unchanged"
+    );
 }
 
 pub(crate) async fn vesioned_state_repository_spec<'a, Err: Debug + Send + Sync>(
