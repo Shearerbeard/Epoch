@@ -1,5 +1,5 @@
 use core::time;
-use std::{fmt::Debug, thread};
+use std::fmt::Debug;
 
 use crate::{
     decider::{DeciderWithContext, Evolver},
@@ -140,7 +140,8 @@ where
                 }
                 Err(VersionedRepositoryError::VersionConflict(_)) => {
                     println!("RETRY #{r} for {cmd:?}!!");
-                    thread::sleep(time::Duration::new(0, 100000000 * r));
+                    futures_timer::Delay::new(time::Duration::from_millis(100 * u64::from(r)))
+                        .await;
                     let (lane_evts, new_version) = event_repository
                         .load(Some(&stream))
                         .await
@@ -295,7 +296,7 @@ pub enum ReifyDecideSaveError<DecideErr: Send + Sync, RepoErr> {
 
 #[cfg(all(test, feature = "in_memory"))]
 mod tests {
-    use std::collections::HashMap;
+    use std::{collections::HashMap, task::Poll};
 
     use assert_matches::assert_matches;
 
@@ -312,7 +313,7 @@ mod tests {
         test_helpers::{
             deciders::user::{
                 User, UserCommand, UserDecider, UserDeciderCtx, UserDeciderError, UserDeciderState,
-                UserEvent, UserFieldError, UserName,
+                UserEvent, UserFieldError, UserId, UserName,
             },
             ValueType,
         },
@@ -527,5 +528,131 @@ mod tests {
             evts.first().expect("one event"),
             UserEvent::UserNameUpdated(id, name) if *id == user_id && name.value() == "final"
         );
+    }
+
+    /// Seeds two events on one stream, advancing the stored position to 1 so
+    /// that a `StreamState::New` append at `NoStream` (index 0) really
+    /// conflicts. A single stored event would still accept the append.
+    async fn repo_with_two_events_on_a(
+    ) -> (InMemoryEventRepository<UserEvent>, UserDeciderCtx, UserId) {
+        let ctx = UserDeciderCtx::new();
+        let mut repo = InMemoryEventRepository::<UserEvent>::new("retry");
+
+        let added = UserDecider::execute(
+            UserDeciderState::default(),
+            &mut repo,
+            &StreamState::New,
+            &ctx,
+            &UserCommand::AddUser("Alice".to_string()),
+            None,
+        )
+        .await
+        .expect("seed add succeeds");
+        let id = added.first().expect("seed appends one event").get_id();
+
+        UserDecider::execute(
+            UserDeciderState::default(),
+            &mut repo,
+            &StreamState::Existing(id.to_string()),
+            &ctx,
+            &UserCommand::UpdateUserName(id, "Bob".to_string()),
+            None,
+        )
+        .await
+        .expect("seed update extends the same stream");
+
+        (repo, ctx, id)
+    }
+
+    #[test]
+    fn load_decide_append_uncontended_is_ready_on_first_poll() {
+        let ctx = UserDeciderCtx::new();
+        let mut repo = InMemoryEventRepository::<UserEvent>::new("uncontended");
+        let cmd = UserCommand::AddUser("Mike".to_string());
+
+        futures::executor::block_on(async {
+            let mut fut = UserDecider::execute(
+                UserDeciderState::default(),
+                &mut repo,
+                &StreamState::New,
+                &ctx,
+                &cmd,
+                None,
+            );
+            assert_matches!(futures::poll!(&mut fut), Poll::Ready(Ok(evts)) if evts.len() == 1);
+        });
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn load_decide_append_conflict_yields_to_the_runtime() {
+        let (mut repo, ctx, id) = repo_with_two_events_on_a().await;
+        // B appends through its own handle and id, so it cannot ride on A.
+        let mut b_repo = repo.clone();
+        let b_ctx = ctx.clone();
+        let cmd_a = UserCommand::UpdateUserName(id, "Carol".to_string());
+
+        let mut fut_a = UserDecider::execute(
+            UserDeciderState::default(),
+            &mut repo,
+            &StreamState::New,
+            &ctx,
+            &cmd_a,
+            None,
+        );
+        let first_poll = futures::poll!(&mut fut_a);
+        assert!(
+            first_poll.is_pending(),
+            "the conflict retry must yield, not block the thread"
+        );
+
+        let b_task = tokio::spawn(async move {
+            UserDecider::execute(
+                UserDeciderState::default(),
+                &mut b_repo,
+                &StreamState::New,
+                &b_ctx,
+                &UserCommand::AddUser("Dana".to_string()),
+                None,
+            )
+            .await
+        });
+        b_task
+            .await
+            .expect("B task does not panic")
+            .expect("B appends independently");
+
+        let appended = fut_a.await.expect("A retries past the conflict");
+        assert_eq!(appended.len(), 1);
+
+        let (events, _) = repo
+            .load(Some(&id.to_string()))
+            .await
+            .expect("A's history loads");
+        assert_eq!(events.len(), 3);
+        assert_matches!(
+            events.last(),
+            Some(UserEvent::UserNameUpdated(_, name)) if name.value() == "Carol"
+        );
+    }
+
+    #[test]
+    fn load_decide_append_conflict_retries_without_a_runtime() {
+        let (mut repo, ctx, id) = futures::executor::block_on(repo_with_two_events_on_a());
+        let cmd = UserCommand::UpdateUserName(id, "Carol".to_string());
+
+        let appended = futures::executor::block_on(UserDecider::execute(
+            UserDeciderState::default(),
+            &mut repo,
+            &StreamState::New,
+            &ctx,
+            &cmd,
+            None,
+        ))
+        .expect("the backoff completes on a plain futures executor");
+        assert_eq!(appended.len(), 1);
+
+        let (events, _) = futures::executor::block_on(repo.load(Some(&id.to_string())))
+            .expect("A's history loads");
+        assert_eq!(events.len(), 3);
     }
 }
