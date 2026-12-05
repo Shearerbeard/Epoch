@@ -170,7 +170,9 @@ where
                 .map_err(VersionedRepositoryError::RepoErr)?;
 
             events.push(event);
-            pos = RepositoryVersion::Exact(PgVersion::from(sequence));
+            pos = RepositoryVersion::Exact(
+                PgVersion::try_from(sequence).expect("events.sequence is CHECK (sequence > 0)"),
+            );
         }
 
         Ok((events, pos))
@@ -224,7 +226,10 @@ where
         let current_version = if current_sequence == 0 {
             RepositoryVersion::NoStream
         } else {
-            RepositoryVersion::Exact(PgVersion::from(current_sequence))
+            RepositoryVersion::Exact(
+                PgVersion::try_from(current_sequence)
+                    .expect("events.sequence is CHECK (sequence > 0)"),
+            )
         };
 
         let conflict = match version {
@@ -283,7 +288,10 @@ where
 
         Ok((
             events.to_owned(),
-            RepositoryVersion::Exact(PgVersion::from(next_sequence)),
+            RepositoryVersion::Exact(
+                PgVersion::try_from(next_sequence)
+                    .expect("appending starts at 1, so the next sequence is positive"),
+            ),
         ))
     }
 }
