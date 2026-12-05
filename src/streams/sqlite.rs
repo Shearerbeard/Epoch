@@ -24,6 +24,7 @@
 
 use std::fmt::Debug;
 use std::marker::PhantomData;
+use std::path::Path;
 use std::time::Duration;
 
 use serde::{de::DeserializeOwned, Serialize};
@@ -254,7 +255,7 @@ impl<Id, E> SqliteEventStreams<Id, E> {
 
     /// Open a file-backed database, e.g. `epoch.db`. Cross-process
     /// writers serialize on the busy timeout the migration installs.
-    pub async fn open(path: &str, category: &str) -> Result<Self, SqliteStreamsError> {
+    pub async fn open(path: impl AsRef<Path>, category: &str) -> Result<Self, SqliteStreamsError> {
         Ok(Self::new(Connection::open(path).await?, category))
     }
 
