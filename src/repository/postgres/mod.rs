@@ -296,6 +296,7 @@ mod tests {
 
     use crate::test_helpers::{
         deciders::user::UserEvent,
+        occ_replay::ordered_replay_spec,
         repository::{
             versioned_event_repository_with_streams_occ_spec,
             versioned_event_repository_with_streams_spec,
@@ -337,6 +338,10 @@ mod tests {
         let stream_type = format!("spec-{BASE_STREAM}");
         let repo = repo_from_environment(&stream_type).await;
         versioned_event_repository_with_streams_spec(repo).await;
+
+        let stream_type = format!("replay-spec-{BASE_STREAM}");
+        let repo = repo_from_environment(&stream_type).await;
+        ordered_replay_spec(repo).await;
     }
 
     #[actix_rt::test]
