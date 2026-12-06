@@ -391,7 +391,12 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::convert::Infallible;
+
     use redis_om::redis::streams::StreamMaxlen;
+    use redis_om::redis::{RedisWrite, Value};
+    use redis_om::{FromRedisValue, RedisResult, ToRedisArgs};
+    use serde::{Deserialize, Serialize};
 
     use super::*;
     use crate::test_helpers::{
@@ -436,8 +441,278 @@ mod tests {
         versioned_event_repository_with_streams_occ_spec(fresh_repository().await).await;
         ordered_replay_spec(fresh_repository().await).await;
     }
-}
 
-#[cfg(test)]
-#[path = "versioned_event_occ.rs"]
-mod occ_tests;
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    struct OccEvent {
+        lane: String,
+        label: String,
+        malformed: bool,
+    }
+
+    impl Event for OccEvent {
+        type EntityId = String;
+
+        fn event_type(&self) -> String {
+            "OccEvent".to_owned()
+        }
+
+        fn get_id(&self) -> Self::EntityId {
+            self.lane.clone()
+        }
+    }
+
+    // Dedicated keys let these tests run beside the shared spec, which trims
+    // its own key.
+    #[derive(StreamModel, Debug, Clone)]
+    #[redis(key = "epoch-redis-occ-mechanisms-v1")]
+    pub struct OccTestDTO {
+        lane: String,
+        label: String,
+    }
+
+    impl WithFineGrainedStreamId for OccTestDTO {
+        fn to_fine_grained_id(&self) -> String {
+            self.lane.clone()
+        }
+    }
+
+    impl StreamModelDTO<OccTestDTOManager, Infallible> for OccEvent {
+        fn into_dto(self) -> OccTestDTO {
+            OccTestDTO {
+                lane: self.lane,
+                label: self.label,
+            }
+        }
+
+        fn try_from_dto(model: OccTestDTO) -> Result<Self, Infallible> {
+            Ok(OccEvent {
+                lane: model.lane,
+                label: model.label,
+                malformed: false,
+            })
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    struct MalformedOccDTO {
+        inner: OccTestDTO,
+        dangling: bool,
+    }
+
+    impl ToRedisArgs for MalformedOccDTO {
+        fn write_redis_args<W>(&self, out: &mut W)
+        where
+            W: ?Sized + RedisWrite,
+        {
+            self.inner.write_redis_args(out);
+            if self.dangling {
+                out.write_arg(b"dangling");
+            }
+        }
+    }
+
+    impl FromRedisValue for MalformedOccDTO {
+        fn from_redis_value(value: &Value) -> RedisResult<Self> {
+            Ok(Self {
+                inner: OccTestDTO::from_redis_value(value)?,
+                dangling: false,
+            })
+        }
+    }
+
+    struct MalformedOccDTOManager;
+
+    impl StreamModel for MalformedOccDTOManager {
+        type Data = MalformedOccDTO;
+
+        fn stream_key() -> &'static str {
+            "epoch-redis-occ-malformed-v1"
+        }
+
+        fn group_name(&self) -> &str {
+            "occ-test"
+        }
+
+        fn consumer_name(&self) -> &str {
+            "occ-test"
+        }
+    }
+
+    impl WithFineGrainedStreamId for MalformedOccDTO {
+        fn to_fine_grained_id(&self) -> String {
+            self.inner.to_fine_grained_id()
+        }
+    }
+
+    impl StreamModelDTO<MalformedOccDTOManager, Infallible> for OccEvent {
+        fn into_dto(self) -> MalformedOccDTO {
+            MalformedOccDTO {
+                inner: OccTestDTO {
+                    lane: self.lane,
+                    label: self.label,
+                },
+                dangling: self.malformed,
+            }
+        }
+
+        fn try_from_dto(model: MalformedOccDTO) -> Result<Self, Infallible> {
+            Ok(OccEvent {
+                lane: model.inner.lane,
+                label: model.inner.label,
+                malformed: false,
+            })
+        }
+    }
+
+    type OccRepository = RedisStreamsEventRepository<OccTestDTOManager, OccTestDTO>;
+    type MalformedRepository = RedisStreamsEventRepository<MalformedOccDTOManager, MalformedOccDTO>;
+
+    fn unique_lane() -> String {
+        format!("occ-{}", rusty_ulid::generate_ulid_string())
+    }
+
+    fn occ_event(lane: &str, label: &str) -> OccEvent {
+        OccEvent {
+            lane: lane.to_owned(),
+            label: label.to_owned(),
+            malformed: false,
+        }
+    }
+
+    async fn occ_client_from_environment() -> Client {
+        let _ = dotenvy::dotenv().ok();
+        let settings = dotenvy::var("REDIS_CONNECTION_STRING").expect("Redis connection string");
+        Client::open(settings).expect("Redis client")
+    }
+
+    async fn append_any(
+        repo: &mut OccRepository,
+        lane: &str,
+        label: &str,
+    ) -> RepositoryVersion<RedisVersion> {
+        let lane = lane.to_owned();
+        repo.append(
+            &RepositoryVersion::Any,
+            &lane,
+            &vec![occ_event(&lane, label)],
+        )
+        .await
+        .expect("unconditional append")
+        .1
+    }
+
+    #[test]
+    fn encoded_args_require_field_value_pairs() {
+        assert!(encoded_publish_args(&Vec::<Vec<u8>>::new()).is_err());
+        assert!(encoded_publish_args(&vec![b"only".to_vec()]).is_err());
+        assert!(encoded_publish_args(&vec![b"field".to_vec(), b"value".to_vec()]).is_ok());
+    }
+
+    #[actix_rt::test]
+    async fn forced_watch_invalidation_is_detected_and_rechecked() {
+        let client = occ_client_from_environment().await;
+        let mut repo = RedisStreamsEventRepository::<OccTestDTOManager, OccTestDTO>::new(&client);
+
+        let lane_a = unique_lane();
+        let lane_b = unique_lane();
+        let lane_a_head = append_any(&mut repo, &lane_a, "a0").await;
+
+        let dto = <OccEvent as StreamModelDTO<OccTestDTOManager, Infallible>>::into_dto(occ_event(
+            &lane_a, "a1",
+        ));
+        let prepared = vec![
+            prepare_publish::<OccTestDTOManager>(&dto).expect("valid DTO encodes field pairs")
+        ];
+
+        // Another lane shares the watched physical key, so EXEC aborts even
+        // though lane A's head is unchanged.
+        let mut watched = client
+            .get_async_connection()
+            .await
+            .expect("dedicated watching connection");
+        cmd("WATCH")
+            .arg(OccTestDTOManager::stream_key())
+            .query_async::<_, String>(&mut watched)
+            .await
+            .expect("watch physical stream key");
+
+        append_any(&mut repo, &lane_b, "b0").await;
+
+        let attempt = append_watched::<OccTestDTOManager, OccTestDTO, Infallible>(
+            &mut watched,
+            &lane_a_head,
+            &lane_a,
+            &prepared,
+        )
+        .await
+        .expect("aborted EXEC is not an I/O error");
+
+        assert!(matches!(attempt, AppendAttempt::WatchInvalidated));
+        let (events, head): (Vec<OccEvent>, _) =
+            repo.load(Some(&lane_a)).await.expect("lane loads");
+        assert_eq!(events, vec![occ_event(&lane_a, "a0")]);
+        assert_eq!(head, lane_a_head);
+
+        // EXEC clears the watch, so each append-loop attempt re-watches.
+        cmd("WATCH")
+            .arg(OccTestDTOManager::stream_key())
+            .query_async::<_, String>(&mut watched)
+            .await
+            .expect("re-watch physical stream key");
+        append_any(&mut repo, &lane_a, "a1").await;
+
+        let attempt = append_watched::<OccTestDTOManager, OccTestDTO, Infallible>(
+            &mut watched,
+            &lane_a_head,
+            &lane_a,
+            &prepared,
+        )
+        .await
+        .expect("recheck is a version check, not an I/O error");
+
+        assert!(matches!(attempt, AppendAttempt::Conflict(_)));
+    }
+
+    #[actix_rt::test]
+    async fn malformed_dto_after_valid_dto_writes_nothing() {
+        let client = occ_client_from_environment().await;
+        let mut repo: MalformedRepository = RedisStreamsEventRepository::new(&client);
+        let lane = unique_lane();
+
+        let mut connection = client
+            .get_async_connection()
+            .await
+            .expect("malformed fixture connection");
+        let _: usize = cmd("DEL")
+            .arg(MalformedOccDTOManager::stream_key())
+            .query_async(&mut connection)
+            .await
+            .expect("clear malformed stream");
+
+        let batch = vec![
+            occ_event(&lane, "valid"),
+            OccEvent {
+                malformed: true,
+                ..occ_event(&lane, "malformed")
+            },
+        ];
+        let result = repo.append(&RepositoryVersion::Any, &lane, &batch).await;
+
+        assert!(
+            matches!(
+                result,
+                Err(VersionedRepositoryError::RepoErr(
+                    RedisRepositoryError::SaveError(_)
+                ))
+            ),
+            "invalid field pairs must fail before the write: {result:?}"
+        );
+
+        let len: usize = cmd("XLEN")
+            .arg(MalformedOccDTOManager::stream_key())
+            .query_async(&mut connection)
+            .await
+            .expect("malformed stream length");
+        assert_eq!(len, 0, "prevalidation must run before the first XADD");
+    }
+}
