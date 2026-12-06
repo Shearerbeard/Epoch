@@ -176,13 +176,8 @@ fn unique_user_id() -> UserId {
 
 async fn occ_client_from_environment() -> Client {
     let _ = dotenvy::dotenv().ok();
-
-    let settings: String = dotenvy::var("REDIS_CONNECTION_STRING")
-        .expect("Redis to be set in env")
-        .parse()
-        .expect("Redis connection string to parse");
-
-    Client::open(settings).expect("Redis Client")
+    let settings = dotenvy::var("REDIS_CONNECTION_STRING").expect("Redis connection string");
+    Client::open(settings).expect("Redis client")
 }
 
 fn occ_repository(client: &Client) -> OccRepository {
@@ -376,7 +371,7 @@ async fn forced_watch_invalidation_is_detected_and_rechecked() {
     assert_eq!(events, vec![lane_a.event("a0")]);
     assert_eq!(head, lane_a_head);
 
-    // The next iteration re-watches and reads the lane again.
+    // EXEC clears the watch, so each append-loop attempt re-watches.
     cmd("WATCH")
         .arg(OccTestDTOManager::stream_key())
         .query_async::<_, String>(&mut watched)

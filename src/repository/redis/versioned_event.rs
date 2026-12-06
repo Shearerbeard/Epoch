@@ -190,9 +190,6 @@ where
         'a: 'async_trait,
         E: 'async_trait,
     {
-        // Validate and encode every DTO before any write. MULTI has no
-        // rollback, so a malformed field list after a valid XADD would leave
-        // partial events behind.
         let prepared = events
             .iter()
             .map(|event| {
@@ -202,9 +199,9 @@ where
             })
             .collect::<Result<Vec<Cmd>, _>>()?;
 
-        // A dedicated (not multiplexed) connection is required because
-        // WATCH/MULTI/EXEC is connection state: a multiplexed connection
-        // could interleave another caller's commands between WATCH and EXEC.
+        // WATCH/MULTI/EXEC is connection state, so this needs a dedicated
+        // connection. A multiplexed connection could interleave another
+        // caller's commands between WATCH and EXEC.
         let mut connection = self
             .client
             .get_async_connection()
@@ -212,8 +209,8 @@ where
             .map_err(RedisRepositoryError::ConnectionError)
             .map_err(VersionedRepositoryError::RepoErr)?;
 
-        // `Any` has no condition to check, so it neither watches nor retries;
-        // the MULTI/EXEC batch still commits atomically.
+        // `Any` has no condition to check, so it neither watches nor
+        // retries. The MULTI/EXEC batch still commits atomically.
         if matches!(version, RepositoryVersion::Any) {
             let version = execute_prepared::<DTOErr>(&mut connection, &prepared)
                 .await?
@@ -222,9 +219,8 @@ where
         }
 
         loop {
-            // Watch the physical stream key while the lane head is read. The
-            // lane head itself is decoded in Rust because one stream key holds
-            // many fine-grained lanes.
+            // A lane is not a key, so WATCH covers the whole physical stream.
+            // The lane head is decoded in Rust from that shared key.
             cmd("WATCH")
                 .arg(SM::stream_key())
                 .query_async::<_, String>(&mut connection)
@@ -241,8 +237,7 @@ where
                 AppendAttempt::Conflict(diff) => {
                     return Err(VersionedRepositoryError::VersionConflict(diff));
                 }
-                // EXEC aborted because the watched key changed. No command in
-                // the transaction ran, so re-read the lane head and try again.
+                // EXEC aborted on a watched key, so retry from the WATCH.
                 AppendAttempt::WatchInvalidated => {}
             }
         }
@@ -255,7 +250,8 @@ enum AppendAttempt {
     WatchInvalidated,
 }
 
-/// Build the default publish command; redis-om 0.1 exposes no prepared override.
+/// redis-om 0.1 exposes no prepared publish, so the XADD command is built
+/// directly.
 fn prepare_publish<SM>(dto: &SM::Data) -> Result<Cmd, RedisError>
 where
     SM: StreamModel,
@@ -270,7 +266,7 @@ where
     Ok(command)
 }
 
-/// Reject non field/value encodings before MULTI, which cannot roll back.
+/// Non field/value encodings are rejected before MULTI, which cannot roll back.
 fn encoded_publish_args<DTO>(dto: &DTO) -> Result<Vec<Vec<u8>>, RedisError>
 where
     DTO: ToRedisArgs,
@@ -285,7 +281,7 @@ where
     Ok(args)
 }
 
-/// Run the prepared batch; `None` means a watched key changed.
+/// Returns `None` when a watched key changed, in which case nothing ran.
 async fn execute_prepared<DTOErr>(
     connection: &mut Connection,
     prepared: &[Cmd],
@@ -325,7 +321,6 @@ where
     Ok(Some(RepositoryVersion::Exact(version)))
 }
 
-/// Find the newest id for `stream` in the shared stream key.
 async fn lane_head<SM, DTO, DTOErr>(
     connection: &mut Connection,
     stream: &str,
@@ -354,7 +349,8 @@ where
     Ok(None)
 }
 
-/// Check the lane expectation against the watched head, then run the batch.
+/// The caller must WATCH the stream key before this reads the lane head.
+/// A commit to that key after the WATCH aborts the following EXEC.
 async fn append_watched<SM, DTO, DTOErr>(
     connection: &mut Connection,
     expected: &RepositoryVersion<RedisVersion>,
@@ -425,32 +421,20 @@ mod tests {
         client
     }
 
+    type TestRepository = RedisStreamsEventRepository<TestUserEventDTOManager, TestUserEventDTO>;
+
+    async fn fresh_repository() -> TestRepository {
+        let client = client_from_environment().await;
+        RedisStreamsEventRepository::new(&client)
+    }
+
     #[actix_rt::test]
     async fn repository_spec_tests() {
-        let client = client_from_environment().await;
-        let event_repository =
-            RedisStreamsEventRepository::<TestUserEventDTOManager, TestUserEventDTO>::new(&client);
-
-        // Run both tests in sequence because we cannot specify a stream identifier per test in redis
-        let _ = versioned_event_repository_with_streams_spec(event_repository.clone()).await;
-
-        // The OCC spec generates User IDs from 1 again; give it a freshly
-        // trimmed physical key so it does not inherit the generic spec's lanes.
-        let occ_client = client_from_environment().await;
-        let occ_repository =
-            RedisStreamsEventRepository::<TestUserEventDTOManager, TestUserEventDTO>::new(
-                &occ_client,
-            );
-        let _ = versioned_event_repository_with_streams_occ_spec(occ_repository).await;
-
-        // The replay spec seeds lanes 100..102; trim the physical key again
-        // so it does not inherit the generic spec's lanes.
-        let replay_client = client_from_environment().await;
-        let replay_repository = RedisStreamsEventRepository::<
-            TestUserEventDTOManager,
-            TestUserEventDTO,
-        >::new(&replay_client);
-        ordered_replay_spec(replay_repository).await;
+        // All specs share one physical stream key, so each starts from a
+        // trimmed key.
+        versioned_event_repository_with_streams_spec(fresh_repository().await).await;
+        versioned_event_repository_with_streams_occ_spec(fresh_repository().await).await;
+        ordered_replay_spec(fresh_repository().await).await;
     }
 }
 
