@@ -14,7 +14,7 @@ pub enum PgRepositoryError {
     Serialization(#[from] serde_json::Error),
 
     #[error("Invalid connection config: {0}")]
-    Config(String),
+    Config(#[source] tokio_postgres::Error),
 
     #[error(transparent)]
     InvalidVersion(#[from] PgVersionError),

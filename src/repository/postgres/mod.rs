@@ -49,16 +49,23 @@ impl<E> PgEventRepository<E> {
         }
     }
 
+    /// Build a pool from an already-parsed postgres configuration.
+    pub async fn pool_from_config(
+        config: tokio_postgres::Config,
+    ) -> Result<Pool<PostgresConnectionManager<NoTls>>, PgRepositoryError> {
+        Ok(Pool::builder()
+            .build(PostgresConnectionManager::new(config, NoTls))
+            .await?)
+    }
+
     /// Build a pool from a postgres connection string, e.g.
-    /// `postgres://user:pass@host:5432/dbname`.
+    /// `postgres://user:pass@host:5432/dbname`. Delegates to
+    /// [`Self::pool_from_config`] after parsing.
     pub async fn pool_from_conn_str(
         conn_str: &str,
     ) -> Result<Pool<PostgresConnectionManager<NoTls>>, PgRepositoryError> {
-        let config: tokio_postgres::Config = conn_str
-            .parse()
-            .map_err(|e: tokio_postgres::Error| PgRepositoryError::Config(e.to_string()))?;
-        let manager = PostgresConnectionManager::new(config, NoTls);
-        Ok(Pool::builder().build(manager).await?)
+        let config: tokio_postgres::Config = conn_str.parse().map_err(PgRepositoryError::Config)?;
+        Self::pool_from_config(config).await
     }
 
     /// Apply schema.sql. Idempotent and safe under concurrent callers:

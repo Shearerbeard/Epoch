@@ -193,15 +193,19 @@ impl<Id, E> Clone for PgEventStreams<Id, E> {
     }
 }
 
-/// Build a pool from a postgres connection string, e.g.
-/// `postgres://user:pass@host:5432/dbname`.
-pub async fn pool_from_conn_str(conn_str: &str) -> Result<PgPool, PgStreamsError> {
-    let config: tokio_postgres::Config = conn_str
-        .parse()
-        .map_err(|error: tokio_postgres::Error| PgStreamsError::Config(error.to_string()))?;
+/// Build a pool from an already-parsed postgres configuration.
+pub async fn pool_from_config(config: tokio_postgres::Config) -> Result<PgPool, PgStreamsError> {
     Ok(Pool::builder()
         .build(PostgresConnectionManager::new(config, NoTls))
         .await?)
+}
+
+/// Build a pool from a postgres connection string, e.g.
+/// `postgres://user:pass@host:5432/dbname`. Delegates to
+/// [`pool_from_config`] after parsing.
+pub async fn pool_from_conn_str(conn_str: &str) -> Result<PgPool, PgStreamsError> {
+    let config: tokio_postgres::Config = conn_str.parse().map_err(PgStreamsError::Config)?;
+    pool_from_config(config).await
 }
 
 /// Backend failure surface wrapped by [`AppendError::Backend`] and
@@ -224,7 +228,7 @@ pub enum PgStreamsError {
     LockTimeout(std::time::Duration),
 
     #[error("invalid connection config: {0}")]
-    Config(String),
+    Config(#[source] tokio_postgres::Error),
 }
 
 /// Lock-timeout expiry inside an append transaction is a distinct
