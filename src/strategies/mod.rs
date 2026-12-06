@@ -105,7 +105,7 @@ where
             + Clone
             + StreamIdFromEvent<<<Self as LoadDecideAppend>::Decide as Evolver>::Evt>,
     {
-        let (mut decider_evts, mut version) = match stream_id {
+        let (initial_evts, mut version) = match stream_id {
             StreamState::New => (vec![], RepositoryVersion::NoStream),
             StreamState::Existing(sid) => event_repository
                 .load(Some(sid))
@@ -113,13 +113,12 @@ where
                 .map_err(Self::to_lda_error)?,
         };
 
-        let mut state = initial;
+        let mut folded = initial_evts.len();
+        let mut state = initial_evts
+            .iter()
+            .fold(initial, <Self::Decide as Evolver>::evolve);
 
         for r in 1..retrys.unwrap_or(20) {
-            state = decider_evts
-                .iter()
-                .fold(state, <Self::Decide as Evolver>::evolve);
-
             let new_evts = <Self::Decide as DeciderWithContext>::decide(ctx, &state, cmd)
                 .map_err(LoadDecideAppendError::DecideErr)?;
 
@@ -142,13 +141,18 @@ where
                 Err(VersionedRepositoryError::VersionConflict(_)) => {
                     println!("RETRY #{r} for {cmd:?}!!");
                     thread::sleep(time::Duration::new(0, 100000000 * r));
-                    let (mut catchup_evts, new_version) = event_repository
-                        .load_from_version(&version, Some(&stream))
+                    let (lane_evts, new_version) = event_repository
+                        .load(Some(&stream))
                         .await
                         .map_err(Self::to_lda_error)?;
 
+                    // The reload returns the lane's visible history; the
+                    // prefix before `folded` is already in `state`.
                     version = new_version;
-                    decider_evts.append(&mut catchup_evts);
+                    state = lane_evts[folded..]
+                        .iter()
+                        .fold(state, <Self::Decide as Evolver>::evolve);
+                    folded = lane_evts.len();
                 }
             };
         }
@@ -297,9 +301,13 @@ mod tests {
 
     use crate::{
         decider::Event,
-        repository::in_memory::{
-            state::versioned::InMemoryStateRepository,
-            versioned_with_streams::InMemoryEventRepository,
+        repository::{
+            event::VersionedEventRepositoryWithStreams,
+            in_memory::{
+                state::versioned::InMemoryStateRepository,
+                versioned_with_streams::InMemoryEventRepository,
+            },
+            RepositoryVersion,
         },
         test_helpers::{
             deciders::user::{
@@ -481,5 +489,43 @@ mod tests {
             .unwrap();
 
         assert_eq!(res.users.len(), 1);
+    }
+
+    #[actix_rt::test]
+    async fn load_decide_append_new_stream_stable_id_resumes_after_conflict() {
+        let ctx = UserDeciderCtx::new();
+        let mut event_repository = InMemoryEventRepository::<UserEvent>::new("new-stable");
+        let user_id = 7;
+        let seeded = vec![
+            UserEvent::UserAdded(User::new(
+                user_id,
+                UserName::try_from("first").expect("valid name"),
+            )),
+            UserEvent::UserAdded(User::new(
+                user_id,
+                UserName::try_from("second").expect("valid name"),
+            )),
+        ];
+        event_repository
+            .append(&RepositoryVersion::NoStream, &user_id.to_string(), &seeded)
+            .await
+            .expect("lane seeded");
+
+        let cmd = UserCommand::UpdateUserName(user_id, "final".to_string());
+        let evts = UserDecider::execute(
+            UserDeciderState::default(),
+            &mut event_repository,
+            &StreamState::New,
+            &ctx,
+            &cmd,
+            None,
+        )
+        .await
+        .expect("stable new stream append succeeds");
+
+        assert_matches!(
+            evts.first().expect("one event"),
+            UserEvent::UserNameUpdated(id, name) if *id == user_id && name.value() == "final"
+        );
     }
 }

@@ -334,6 +334,7 @@ mod tests {
 
     use crate::test_helpers::{
         deciders::user::{User, UserEvent, UserName},
+        occ_replay::ordered_replay_spec,
         repository::{
             versioned_event_repository_with_streams_occ_spec,
             versioned_event_repository_with_streams_spec,
@@ -361,6 +362,9 @@ mod tests {
     async fn versioned_event_repository_with_streams_spec_sqlite() {
         let repo = fresh_repo().await;
         versioned_event_repository_with_streams_spec(repo).await;
+
+        let repo = fresh_repo().await;
+        ordered_replay_spec(repo).await;
     }
 
     #[actix_rt::test]

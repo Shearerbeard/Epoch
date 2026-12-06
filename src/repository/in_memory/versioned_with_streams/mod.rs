@@ -160,7 +160,8 @@ impl From<Error> for VersionedRepositoryError<Error, usize> {
 #[cfg(test)]
 mod tests {
     use crate::test_helpers::{
-        deciders::user::UserEvent, repository::versioned_event_repository_with_streams_spec,
+        deciders::user::UserEvent, occ_replay::ordered_replay_spec,
+        repository::versioned_event_repository_with_streams_spec,
     };
 
     use super::InMemoryEventRepository;
@@ -171,5 +172,8 @@ mod tests {
     async fn repository_spec_test() {
         let event_repository = InMemoryEventRepository::<UserEvent>::new(BASE_STREAM);
         let _ = versioned_event_repository_with_streams_spec(event_repository).await;
+
+        let event_repository = InMemoryEventRepository::<UserEvent>::new(BASE_STREAM);
+        ordered_replay_spec(event_repository).await;
     }
 }

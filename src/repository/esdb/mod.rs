@@ -190,6 +190,7 @@ mod tests {
 
     use crate::test_helpers::{
         deciders::user::UserEvent,
+        occ_replay::ordered_replay_spec,
         repository::{
             versioned_event_repository_with_streams_occ_spec,
             versioned_event_repository_with_streams_spec,
@@ -227,6 +228,11 @@ mod tests {
             ESDBEventRepository::<UserEvent>::new(&client, &base_stream.to_string());
 
         let _ = versioned_event_repository_with_streams_spec(event_repository).await;
+
+        let replay_stream = format!("{BASE_STREAM}_replay");
+        let client = store_from_environment(&replay_stream, vec![100, 101, 102]).await;
+        let event_repository = ESDBEventRepository::<UserEvent>::new(&client, &replay_stream);
+        ordered_replay_spec(event_repository).await;
     }
 
     #[actix_rt::test]
