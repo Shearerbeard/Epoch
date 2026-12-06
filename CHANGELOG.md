@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [0.2.0-beta.4] - 2026-12-05
+
+### Changed
+
+- PostgreSQL pool builders accept `tokio_postgres::Config` and preserve
+  parse errors as error sources on both repository and streams APIs.
+- SQL repository versions reject non-positive positions at construction.
+  Invalid stored heads and sequence exhaustion return typed errors.
+  Callers construct versions with `TryFrom<i64>` instead of `From<i64>`.
+  `PgVersion` retains its serialized object shape.
+- SQLite repository constructors accept native filesystem paths.
+
+### Fixed
+
+- Command retries apply each committed event once when replaying after
+  an optimistic concurrency conflict, preserving the caller's initial state.
+- Command retry backoff yields without blocking the async executor.
+- Redis appends check the logical stream's version atomically with
+  the batch write and reject stale writes without persisting their events.
+
 ## [0.2.0-beta.3] - 2026-12-04
 
 ### Changed
@@ -167,7 +187,8 @@ version. It was not a crates.io release of `epoch-journal`. That
 code line introduced deciders, repository abstractions, and
 optimistic concurrency. Git history holds its detailed changes.
 
-[Unreleased]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-beta.3...HEAD
+[Unreleased]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-beta.4...HEAD
+[0.2.0-beta.4]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-beta.3...v0.2.0-beta.4
 [0.2.0-beta.3]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-beta.2...v0.2.0-beta.3
 [0.2.0-beta.2]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-beta.1...v0.2.0-beta.2
 [0.2.0-beta.1]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-alpha.1...v0.2.0-beta.1
