@@ -13,7 +13,7 @@
 //!   SQLITE_BUSY after the busy timeout) surface as `RepoErr`; only
 //!   the version comparison produces `VersionConflict`.
 
-use std::{fmt::Debug, marker::PhantomData, time::Duration};
+use std::{fmt::Debug, marker::PhantomData, path::Path, time::Duration};
 
 use async_trait::async_trait;
 use serde::{de::DeserializeOwned, Serialize};
@@ -95,7 +95,10 @@ impl<E> SqliteEventRepository<E> {
 
     /// Open a file-backed database, e.g. `epoch.db`. Cross-process
     /// writers serialize on the busy timeout `migrate` installs.
-    pub async fn open(path: &str, stream_type: &str) -> Result<Self, SqliteRepositoryError> {
+    pub async fn open(
+        path: impl AsRef<Path>,
+        stream_type: &str,
+    ) -> Result<Self, SqliteRepositoryError> {
         Ok(Self::new(Connection::open(path).await?, stream_type))
     }
 
