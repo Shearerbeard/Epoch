@@ -1,5 +1,7 @@
 use thiserror::Error;
 
+use super::version::PgVersionError;
+
 #[derive(Debug, Error)]
 pub enum PgRepositoryError {
     #[error("Connection error: {0}")]
@@ -13,4 +15,10 @@ pub enum PgRepositoryError {
 
     #[error("Invalid connection config: {0}")]
     Config(String),
+
+    #[error(transparent)]
+    InvalidVersion(#[from] PgVersionError),
+
+    #[error("SQL sequence exceeds i64::MAX")]
+    SequenceExhausted,
 }

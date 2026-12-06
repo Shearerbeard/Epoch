@@ -135,7 +135,7 @@ where
         .map_err(PgRepositoryError::Connection)
         .map_err(VersionedRepositoryError::RepoErr)?;
 
-        if rows.is_empty() {
+        let Some(last_row) = rows.last() else {
             // An empty filtered result on an existing stream is
             // StreamExists (position past the end), not NoStream -
             // matching how the ESDB backend distinguishes
@@ -156,24 +156,23 @@ where
                 }
             }
             return Ok((vec![], RepositoryVersion::NoStream));
-        }
+        };
 
+        let pos = PgVersion::try_from(last_row.get::<_, i64>("sequence"))
+            .map_err(PgRepositoryError::from)
+            .map_err(VersionedRepositoryError::RepoErr)?;
         let mut events = Vec::with_capacity(rows.len());
-        let mut pos = RepositoryVersion::StreamExists;
 
         for row in rows {
             let event_data: serde_json::Value = row.get("event_data");
-            let sequence: i64 = row.get("sequence");
-
             let event: E = serde_json::from_value(event_data)
                 .map_err(PgRepositoryError::Serialization)
                 .map_err(VersionedRepositoryError::RepoErr)?;
 
             events.push(event);
-            pos = RepositoryVersion::Exact(PgVersion::from(sequence));
         }
 
-        Ok((events, pos))
+        Ok((events, RepositoryVersion::Exact(pos)))
     }
 
     async fn append(
@@ -212,7 +211,7 @@ where
 
         let row = transaction
             .query_one(
-                "SELECT COALESCE(MAX(sequence), 0) AS max_seq FROM events \
+                "SELECT MAX(sequence) AS max_seq FROM events \
                  WHERE stream_type = $1 AND stream_key = $2",
                 &[&self.stream_type, stream],
             )
@@ -220,16 +219,17 @@ where
             .map_err(PgRepositoryError::Connection)
             .map_err(VersionedRepositoryError::RepoErr)?;
 
-        let current_sequence: i64 = row.get("max_seq");
-        let current_version = if current_sequence == 0 {
-            RepositoryVersion::NoStream
-        } else {
-            RepositoryVersion::Exact(PgVersion::from(current_sequence))
-        };
+        let current_sequence: Option<i64> = row.get("max_seq");
+        let current_version = current_sequence
+            .map(PgVersion::try_from)
+            .transpose()
+            .map_err(PgRepositoryError::from)
+            .map_err(VersionedRepositoryError::RepoErr)?
+            .map_or(RepositoryVersion::NoStream, RepositoryVersion::Exact);
 
         let conflict = match version {
-            RepositoryVersion::Exact(expected) => expected.sequence() != current_sequence,
-            RepositoryVersion::NoStream => current_sequence != 0,
+            RepositoryVersion::Exact(expected) => Some(expected.sequence()) != current_sequence,
+            RepositoryVersion::NoStream => current_sequence.is_some(),
             // ESDB maps StreamExists and Any to ExpectedRevision::Any.
             RepositoryVersion::StreamExists | RepositoryVersion::Any => false,
         };
@@ -251,9 +251,12 @@ where
             return Ok((vec![], current_version));
         }
 
-        let mut next_sequence = current_sequence;
+        let mut next_sequence = current_sequence.unwrap_or(0);
         for event in events {
-            next_sequence += 1;
+            next_sequence = next_sequence
+                .checked_add(1)
+                .ok_or(PgRepositoryError::SequenceExhausted)
+                .map_err(VersionedRepositoryError::RepoErr)?;
             let event_data = serde_json::to_value(event)
                 .map_err(PgRepositoryError::Serialization)
                 .map_err(VersionedRepositoryError::RepoErr)?;
@@ -275,16 +278,16 @@ where
                 .map_err(VersionedRepositoryError::RepoErr)?;
         }
 
+        let next_version = PgVersion::try_from(next_sequence)
+            .map_err(PgRepositoryError::from)
+            .map_err(VersionedRepositoryError::RepoErr)?;
         transaction
             .commit()
             .await
             .map_err(PgRepositoryError::Connection)
             .map_err(VersionedRepositoryError::RepoErr)?;
 
-        Ok((
-            events.to_owned(),
-            RepositoryVersion::Exact(PgVersion::from(next_sequence)),
-        ))
+        Ok((events.to_owned(), RepositoryVersion::Exact(next_version)))
     }
 }
 
