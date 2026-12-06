@@ -182,14 +182,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use const_random::const_random;
-
-    use eventstore::DeleteStreamOptions;
-
     use super::*;
 
     use crate::test_helpers::{
-        deciders::user::UserEvent,
+        deciders::user::{UserEvent, UserName},
         occ_replay::ordered_replay_spec,
         repository::{
             versioned_event_repository_with_streams_occ_spec,
@@ -197,9 +193,7 @@ mod tests {
         },
     };
 
-    const BASE_STREAM: u32 = const_random!(u32);
-
-    async fn store_from_environment(base_stream: &str, ids: Vec<usize>) -> eventstore::Client {
+    async fn store_from_environment() -> ESDBEventRepository<UserEvent> {
         let _ = dotenvy::dotenv().expect("File .env or Env Vars not found");
         let settings = dotenvy::var("ESDB_CONNECTION_STRING")
             .expect("ESDB to be set in env")
@@ -208,40 +202,60 @@ mod tests {
 
         let client = eventstore::Client::new(settings).expect("Eventstore client");
 
-        for id in ids {
-            let _ = client
-                .delete_stream(
-                    format!("{base_stream}-{id}"),
-                    &DeleteStreamOptions::default(),
-                )
-                .await;
-        }
-
-        client
+        // Soft deletion retains stream metadata and revision numbers.
+        // Fresh categories keep fixture resets out of the replay contract.
+        let base_stream = format!("spec_{}", Uuid::new_v4().simple());
+        ESDBEventRepository::new(&client, &base_stream)
     }
 
     #[actix_rt::test]
     async fn repository_spec_tests() {
-        let base_stream = BASE_STREAM;
-        let client = store_from_environment(&base_stream.to_string(), vec![1, 2]).await;
-        let event_repository =
-            ESDBEventRepository::<UserEvent>::new(&client, &base_stream.to_string());
-
+        let event_repository = store_from_environment().await;
         let _ = versioned_event_repository_with_streams_spec(event_repository).await;
 
-        let replay_stream = format!("{BASE_STREAM}_replay");
-        let client = store_from_environment(&replay_stream, vec![100, 101, 102]).await;
-        let event_repository = ESDBEventRepository::<UserEvent>::new(&client, &replay_stream);
+        let event_repository = store_from_environment().await;
         ordered_replay_spec(event_repository).await;
     }
 
     #[actix_rt::test]
     async fn repository_with_occ_spec_test() {
-        let base_stream = format!("{BASE_STREAM}_with_occ");
-        let client = store_from_environment(&base_stream.to_string(), vec![1]).await;
-        let event_repository =
-            ESDBEventRepository::<UserEvent>::new(&client, &base_stream.to_string());
-
+        let event_repository = store_from_environment().await;
         let _ = versioned_event_repository_with_streams_occ_spec(event_repository).await;
+    }
+
+    #[actix_rt::test]
+    async fn fixtures_isolate_the_same_lane_and_start_at_revision_zero() {
+        let mut first = store_from_environment().await;
+        let mut second = store_from_environment().await;
+        let lane = "102".to_owned();
+        assert_ne!(first.get_stream(None), second.get_stream(None));
+        assert_ne!(
+            first.get_stream(Some(&lane)),
+            second.get_stream(Some(&lane))
+        );
+
+        let first_events = vec![UserEvent::UserNameUpdated(
+            102,
+            UserName::try_from("first").unwrap(),
+        )];
+        let second_events = vec![UserEvent::UserNameUpdated(
+            102,
+            UserName::try_from("second").unwrap(),
+        )];
+        for (repository, events) in [(&mut first, &first_events), (&mut second, &second_events)] {
+            assert_eq!(
+                repository.load(Some(&lane)).await.unwrap(),
+                (vec![], RepositoryVersion::NoStream)
+            );
+            let (_, head) = repository
+                .append(&RepositoryVersion::NoStream, &lane, events)
+                .await
+                .unwrap();
+            assert_eq!(head, RepositoryVersion::Exact(0));
+            assert_eq!(
+                repository.load(Some(&lane)).await.unwrap(),
+                (events.clone(), head)
+            );
+        }
     }
 }
