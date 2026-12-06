@@ -202,6 +202,7 @@ mod postgres_version {
 mod sqlite_backend {
     use super::Recorded;
     use epoch::repository::event::VersionedEventRepositoryWithStreams;
+    use epoch::repository::sqlite::error::SqliteRepositoryError;
     use epoch::repository::sqlite::version::SqliteVersion;
     use epoch::repository::sqlite::SqliteEventRepository;
     use epoch::repository::{RepositoryVersion, VersionedRepositoryError};
@@ -217,10 +218,49 @@ mod sqlite_backend {
     }
 
     #[actix_rt::test]
+    async fn invalid_stored_head_returns_a_version_error() {
+        use tokio_rusqlite::Connection;
+
+        let connection = Connection::open_in_memory().await.expect("open sqlite");
+        let mut repo = SqliteEventRepository::<Recorded>::new(connection.clone(), "invalid-head");
+        repo.migrate().await.expect("schema migrates");
+        let stream = "boundaries".to_string();
+        let events = vec![Recorded { marker: 1 }];
+        repo.append(&RepositoryVersion::NoStream, &stream, &events)
+            .await
+            .expect("seed the stream");
+
+        // The disabled CHECK lets this reach version decoding instead of failing at the SQL boundary.
+        connection
+            .call(|conn| {
+                conn.execute_batch(
+                    "PRAGMA ignore_check_constraints = ON;
+                     UPDATE events SET sequence = 0;",
+                )
+            })
+            .await
+            .expect("replace the stored sequence");
+
+        assert!(matches!(
+            repo.load(Some(&stream)).await,
+            Err(VersionedRepositoryError::RepoErr(
+                SqliteRepositoryError::InvalidVersion(_)
+            ))
+        ));
+        assert!(matches!(
+            repo.append(&RepositoryVersion::Any, &stream, &events).await,
+            Err(VersionedRepositoryError::RepoErr(
+                SqliteRepositoryError::InvalidVersion(_)
+            ))
+        ));
+    }
+
+    #[actix_rt::test]
     async fn append_lifecycle_and_stale_conflict() {
-        let mut repo = SqliteEventRepository::<Recorded>::open_in_memory("issue42")
+        let connection = tokio_rusqlite::Connection::open_in_memory()
             .await
             .expect("open in-memory sqlite");
+        let mut repo = SqliteEventRepository::<Recorded>::new(connection.clone(), "issue42");
         repo.migrate().await.expect("schema migrates");
 
         let stream = "boundaries".to_string();
@@ -264,6 +304,36 @@ mod sqlite_backend {
             history,
             vec![Recorded { marker: 1 }, Recorded { marker: 2 }]
         );
+
+        for sequence in [i64::MAX - 1, i64::MAX] {
+            connection
+                .call(move |conn| {
+                    conn.execute(
+                        "UPDATE events SET sequence = ?1 WHERE sequence > 1",
+                        [sequence],
+                    )
+                })
+                .await
+                .expect("set the stored head near exhaustion");
+            let outcome = repo
+                .append(
+                    &expect_version(sequence),
+                    &stream,
+                    &vec![Recorded { marker: 3 }, Recorded { marker: 4 }],
+                )
+                .await;
+            assert!(matches!(
+                outcome,
+                Err(VersionedRepositoryError::RepoErr(
+                    SqliteRepositoryError::SequenceExhausted
+                ))
+            ));
+            assert_eq!(
+                repo.load(Some(&stream)).await.expect("history loads"),
+                (history.clone(), expect_version(sequence)),
+                "exhaustion rolls back the entire batch"
+            );
+        }
     }
 }
 
@@ -271,6 +341,7 @@ mod sqlite_backend {
 mod postgres_backend {
     use super::Recorded;
     use epoch::repository::event::VersionedEventRepositoryWithStreams;
+    use epoch::repository::postgres::error::PgRepositoryError;
     use epoch::repository::postgres::version::PgVersion;
     use epoch::repository::postgres::PgEventRepository;
     use epoch::repository::{RepositoryVersion, VersionedRepositoryError};
@@ -299,7 +370,7 @@ mod postgres_backend {
             .await
             .expect("pg pool from EPOCH_PG_TEST_URL");
         let stream_type = format!("issue42-{}", rusty_ulid::generate_ulid_string());
-        let mut repo = PgEventRepository::<Recorded>::new(pool, &stream_type);
+        let mut repo = PgEventRepository::<Recorded>::new(pool.clone(), &stream_type);
         repo.migrate().await.expect("schema migrates");
 
         let stream = "boundaries".to_string();
@@ -343,5 +414,36 @@ mod postgres_backend {
             history,
             vec![Recorded { marker: 1 }, Recorded { marker: 2 }]
         );
+
+        for sequence in [i64::MAX - 1, i64::MAX] {
+            pool.get()
+                .await
+                .expect("pool connection")
+                .execute(
+                    "UPDATE events SET sequence = $1 \
+                     WHERE stream_type = $2 AND stream_key = $3 AND sequence > 1",
+                    &[&sequence, &stream_type, &stream],
+                )
+                .await
+                .expect("set the stored head near exhaustion");
+            let outcome = repo
+                .append(
+                    &expect_version(sequence),
+                    &stream,
+                    &vec![Recorded { marker: 3 }, Recorded { marker: 4 }],
+                )
+                .await;
+            assert!(matches!(
+                outcome,
+                Err(VersionedRepositoryError::RepoErr(
+                    PgRepositoryError::SequenceExhausted
+                ))
+            ));
+            assert_eq!(
+                repo.load(Some(&stream)).await.expect("history loads"),
+                (history.clone(), expect_version(sequence)),
+                "exhaustion rolls back the entire batch"
+            );
+        }
     }
 }

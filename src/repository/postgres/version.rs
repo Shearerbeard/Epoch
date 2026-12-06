@@ -1,5 +1,3 @@
-use std::num::NonZeroI64;
-
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Per-stream sequence number backing optimistic concurrency for the
@@ -10,12 +8,12 @@ use serde::{Deserialize, Deserializer, Serialize};
 /// rejected rather than stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct PgVersion {
-    sequence: NonZeroI64,
+    sequence: i64,
 }
 
 impl PgVersion {
     pub fn sequence(&self) -> i64 {
-        self.sequence.get()
+        self.sequence
     }
 }
 
@@ -30,10 +28,10 @@ impl TryFrom<i64> for PgVersion {
     type Error = PgVersionError;
 
     fn try_from(sequence: i64) -> Result<Self, Self::Error> {
-        let positive = NonZeroI64::new(sequence)
-            .filter(|_| sequence > 0)
-            .ok_or(PgVersionError { sequence })?;
-        Ok(Self { sequence: positive })
+        if sequence <= 0 {
+            return Err(PgVersionError { sequence });
+        }
+        Ok(Self { sequence })
     }
 }
 

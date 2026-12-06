@@ -208,28 +208,27 @@ where
             .map_err(VersionedRepositoryError::RepoErr)?;
 
         let (rows, stream_exists) = outcome;
-        if rows.is_empty() {
+        let Some((_, sequence)) = rows.last() else {
             return if stream_exists {
                 Ok((vec![], RepositoryVersion::StreamExists))
             } else {
                 Ok((vec![], RepositoryVersion::NoStream))
             };
-        }
+        };
 
+        let pos = SqliteVersion::try_from(*sequence)
+            .map_err(SqliteRepositoryError::from)
+            .map_err(VersionedRepositoryError::RepoErr)?;
         let mut events = Vec::with_capacity(rows.len());
-        let mut pos = RepositoryVersion::StreamExists;
 
-        for (event_data, sequence) in rows {
+        for (event_data, _) in rows {
             let event: E = serde_json::from_str(&event_data)
                 .map_err(SqliteRepositoryError::Serialization)
                 .map_err(VersionedRepositoryError::RepoErr)?;
             events.push(event);
-            pos = RepositoryVersion::Exact(
-                SqliteVersion::try_from(sequence).expect("events.sequence is CHECK (sequence > 0)"),
-            );
         }
 
-        Ok((events, pos))
+        Ok((events, RepositoryVersion::Exact(pos)))
     }
 
     async fn append(
@@ -276,27 +275,25 @@ where
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(repo_err)?;
 
-                let current_sequence: i64 = tx
+                let current_sequence: Option<i64> = tx
                     .query_row(
-                        "SELECT COALESCE(MAX(sequence), 0) FROM events \
+                        "SELECT MAX(sequence) FROM events \
                          WHERE stream_type = ?1 AND stream_key = ?2",
                         params![stream_type, stream_key],
                         |row| row.get(0),
                     )
                     .map_err(repo_err)?;
 
-                let current_version = if current_sequence == 0 {
-                    RepositoryVersion::NoStream
-                } else {
-                    RepositoryVersion::Exact(
-                        SqliteVersion::try_from(current_sequence)
-                            .expect("events.sequence is CHECK (sequence > 0)"),
-                    )
-                };
+                let current_version = current_sequence
+                    .map(SqliteVersion::try_from)
+                    .transpose()
+                    .map_err(SqliteRepositoryError::from)
+                    .map_err(VersionedRepositoryError::RepoErr)?
+                    .map_or(RepositoryVersion::NoStream, RepositoryVersion::Exact);
 
                 let conflict = match expected {
-                    RepositoryVersion::Exact(v) => v.sequence() != current_sequence,
-                    RepositoryVersion::NoStream => current_sequence != 0,
+                    RepositoryVersion::Exact(v) => Some(v.sequence()) != current_sequence,
+                    RepositoryVersion::NoStream => current_sequence.is_some(),
                     // ESDB maps StreamExists and Any to ExpectedRevision::Any.
                     RepositoryVersion::StreamExists | RepositoryVersion::Any => false,
                 };
@@ -314,9 +311,12 @@ where
                     return Ok(current_version);
                 }
 
-                let mut next_sequence = current_sequence;
+                let mut next_sequence = current_sequence.unwrap_or(0);
                 for (event_type, payload) in event_types.into_iter().zip(payloads) {
-                    next_sequence += 1;
+                    next_sequence = next_sequence
+                        .checked_add(1)
+                        .ok_or(SqliteRepositoryError::SequenceExhausted)
+                        .map_err(VersionedRepositoryError::RepoErr)?;
                     tx.execute(
                         "INSERT INTO events \
                          (stream_type, stream_key, event_type, sequence, event_data) \
@@ -326,11 +326,11 @@ where
                     .map_err(repo_err)?;
                 }
 
+                let next_version = SqliteVersion::try_from(next_sequence)
+                    .map_err(SqliteRepositoryError::from)
+                    .map_err(VersionedRepositoryError::RepoErr)?;
                 tx.commit().map_err(repo_err)?;
-                Ok(RepositoryVersion::Exact(
-                    SqliteVersion::try_from(next_sequence)
-                        .expect("appending starts at 1, so the next sequence is positive"),
-                ))
+                Ok(RepositoryVersion::Exact(next_version))
             })
             .await;
 

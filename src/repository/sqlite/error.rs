@@ -1,6 +1,8 @@
 use thiserror::Error;
 use tokio_rusqlite::rusqlite;
 
+use super::version::SqliteVersionError;
+
 #[derive(Debug, Error)]
 pub enum SqliteRepositoryError {
     #[error("Connection handle error: {0}")]
@@ -11,4 +13,10 @@ pub enum SqliteRepositoryError {
 
     #[error("Serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
+
+    #[error(transparent)]
+    InvalidVersion(#[from] SqliteVersionError),
+
+    #[error("SQL sequence exceeds i64::MAX")]
+    SequenceExhausted,
 }
