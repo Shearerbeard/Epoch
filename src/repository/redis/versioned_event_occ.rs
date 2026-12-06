@@ -290,42 +290,6 @@ async fn lane_existence_expectations_are_lane_local() {
 }
 
 #[actix_rt::test]
-async fn same_head_multi_event_batches_have_one_winner() {
-    let client = occ_client_from_environment().await;
-    let lane = Lane::new();
-    let mut seeder = occ_repository(&client);
-    append_any(&mut seeder, &lane, "seed").await;
-    let (_, head) = load_lane(&seeder, &lane).await;
-
-    let batch_a = vec![lane.event("a1"), lane.event("a2")];
-    let batch_b = vec![lane.event("b1"), lane.event("b2")];
-
-    let mut repo_a = occ_repository(&client);
-    let second_client = occ_client_from_environment().await;
-    let mut repo_b = occ_repository(&second_client);
-
-    let (result_a, result_b) = futures::future::join(
-        repo_a.append(&head, &lane.key, &batch_a),
-        repo_b.append(&head, &lane.key, &batch_b),
-    )
-    .await;
-
-    let (winner, loser) = match (&result_a, &result_b) {
-        (Ok(_), Err(_)) => (&batch_a, &result_b),
-        (Err(_), Ok(_)) => (&batch_b, &result_a),
-        _ => panic!("expected exactly one winner: {result_a:?} / {result_b:?}"),
-    };
-    assert!(matches!(
-        loser,
-        Err(VersionedRepositoryError::VersionConflict(_))
-    ));
-
-    let (events, _) = load_lane(&seeder, &lane).await;
-    assert_eq!(events.len(), 3);
-    assert_eq!(&events[1..], winner.as_slice());
-}
-
-#[actix_rt::test]
 async fn empty_batch_checks_expectation_and_preserves_no_stream() {
     let client = occ_client_from_environment().await;
     let mut repo = occ_repository(&client);

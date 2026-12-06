@@ -399,6 +399,7 @@ mod tests {
 
     use super::*;
     use crate::test_helpers::{
+        occ_replay::ordered_replay_spec,
         redis::{TestUserEventDTO, TestUserEventDTOManager},
         repository::{
             versioned_event_repository_with_streams_occ_spec,
@@ -441,6 +442,15 @@ mod tests {
                 &occ_client,
             );
         let _ = versioned_event_repository_with_streams_occ_spec(occ_repository).await;
+
+        // The replay spec seeds lanes 100..102; trim the physical key again
+        // so it does not inherit the generic spec's lanes.
+        let replay_client = client_from_environment().await;
+        let replay_repository = RedisStreamsEventRepository::<
+            TestUserEventDTOManager,
+            TestUserEventDTO,
+        >::new(&replay_client);
+        ordered_replay_spec(replay_repository).await;
     }
 }
 
