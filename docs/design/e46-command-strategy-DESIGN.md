@@ -107,6 +107,7 @@ uncovered:
 | Saga reaction wiring | ADR 0011's open question, owned by ADR 0010's outbox-saga section, unchanged here |
 | Cancellation mid-execution | No documented semantics: the module doc carries only the append-fault contract, per the frontier gate's finding |
 | Backend internals | The identity claim is the loop's observable behavior over the fixture and the stores it runs on; a green suite proves nothing about backend internals |
+| Snapshot-based loads (`repository::state`'s family) | Deferred by the maintainer's ruling to a later card: an alternative execute-level strategy, a snapshot store composed with the tail fold at the same axes `load` uses; not this card's surface |
 
 ## Residual risks
 
@@ -222,3 +223,14 @@ and session ids.
   machine-visible. Pre-edit proof by the smallest check: a scratch
   generic naming only the subtrait, with `load::<D>` in its body,
   compiled clean on the supertrait alone.
+- Maintainer's walkthrough ruling on the snapshot family,
+  2026-12-10, over `repository::state`
+  (`VersionedStreamSnapshotRepository`, `state.rs:31-53`, its redis
+  backend included): a successor at the strategy layer, as an
+  alternative execute-level entry point - a snapshot store plus the
+  tail fold, at the same free axes as `load`. Disposition:
+  deferred to a later card; the manifest's exclusion row now names
+  the later owner instead of the consumer-territory wording first
+  drafted here. The `ReifyDecideSave` state-write disposition from
+  the consensus round stands unchanged; this ruling covers the
+  load half.
