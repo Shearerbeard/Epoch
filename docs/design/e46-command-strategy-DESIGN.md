@@ -11,7 +11,7 @@ Anchor stamp: the surface this record maps is the skeleton commit on
 `card/e46`, cut from the redesign/bootstrap tip `ff30959`. Re-verifying
 against a later commit bumps this stamp.
 
-## Type-to-ADR and business-rule map
+## Type relationships
 
 | Public item | ADR | Business rule | Invalid state it forbids |
 | --- | --- | --- | --- |
