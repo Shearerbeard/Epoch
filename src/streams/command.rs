@@ -30,7 +30,9 @@ pub enum CommandReceipt<E> {
     /// The decider proposed no events; nothing was appended and the
     /// stream is unchanged.
     NoEvents,
-    /// This command's own events are now the stream's tail.
+    /// This command's own events, at the position they reached when
+    /// the append committed. Another writer may advance the head
+    /// before the caller observes this receipt.
     Committed(CommittedEvents<E>),
 }
 
@@ -48,7 +50,8 @@ impl<E> CommittedEvents<E> {
         &self.events
     }
 
-    /// The stream's position after the append.
+    /// The position the append committed at; another writer may have
+    /// advanced the head since.
     pub fn at(&self) -> StreamSequence {
         self.at
     }
@@ -99,39 +102,33 @@ struct Loaded<State> {
     version: StreamVersion,
 }
 
-impl<State> Loaded<State> {
-    /// The number of entries this state has evolved. Positions are
-    /// 1-based and contiguous (ADR 0003).
-    fn folded(&self) -> usize {
-        match self.version {
-            StreamVersion::NoStream => 0,
-            StreamVersion::Exact(position) => usize::try_from(position.get())
-                .expect("a loaded stream's entry count fits in memory"),
-        }
-    }
-}
-
 /// Run one command against one stream: load, evolve, decide, and append
 /// at the loaded version. A version conflict reloads, folds the unseen
 /// entries, and decides again under `retry`. Returns the events this
 /// command appended, or `NoEvents` when the decision was empty.
+///
+/// The `metadata` envelope rides every record this execution appends,
+/// and the caller's `ctx` is reused on every retry attempt.
 #[expect(unused_variables, reason = "todo!() body; filled by E46")]
-pub async fn execute<S, D>(
-    streams: &S,
-    stream: &<S as EventStreams<D::Evt>>::Id,
-    initial: D::State,
-    ctx: &D::Ctx,
-    cmd: &D::Cmd,
+pub async fn execute<Streams, Decider>(
+    streams: &Streams,
+    stream_id: &<Streams as EventStreams<Decider::Evt>>::Id,
+    initial: Decider::State,
+    ctx: &Decider::Ctx,
+    cmd: &Decider::Cmd,
     metadata: EventMetadata,
     retry: RetryPolicy,
-) -> Result<CommandReceipt<D::Evt>, CommandError<D::Err, <S as EventStreams<D::Evt>>::Error>>
+) -> Result<
+    CommandReceipt<Decider::Evt>,
+    CommandError<Decider::Err, <Streams as EventStreams<Decider::Evt>>::Error>,
+>
 where
-    S: EventStreams<D::Evt> + Send + Sync,
-    D: DeciderWithContext,
-    D::State: Send + Sync,
-    D::Ctx: Send + Sync,
-    D::Err: Send + Sync,
-    D::Evt: Send + Sync + std::fmt::Debug,
+    Streams: EventStreams<Decider::Evt> + Send + Sync,
+    Decider: DeciderWithContext,
+    Decider::State: Send + Sync,
+    Decider::Ctx: Send + Sync,
+    Decider::Err: Send + Sync,
+    Decider::Evt: Send + Sync + std::fmt::Debug,
 {
     todo!()
 }

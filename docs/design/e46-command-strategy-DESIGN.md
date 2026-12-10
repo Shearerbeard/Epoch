@@ -4,14 +4,16 @@ Layer-1 typed-holes skeleton for the command loop over
 `EventStreams`, `src/streams/command.rs`. The panel reads the
 skeleton commit against ADR 0011 - the maintainer accepted it on
 2026-12-10, in the same PR as ADR 0012 - with this record as the
-map. Revision 1, at the skeleton commit; the Gate A ledger below
-is open.
+map. Revision 2, after the skeleton's Gate A and the maintainer's
+U(types) consensus round; the ledger below carries every
+disposition.
 
-Anchor stamp: the surface this record maps is the skeleton commit on
-`card/e46`, cut from the redesign/bootstrap tip `ff30959`. Re-verifying
-against a later commit bumps this stamp.
+Anchor stamp: the surface this record maps is the Stage 1
+amendment on `card/e46` - the skeleton plus the types-gate
+revision - cut from the redesign/bootstrap tip `ff30959`.
+Re-verifying against a later commit bumps this stamp.
 
-## Type relationships
+## Type-to-ADR and business-rule map
 
 | Public item | ADR | Business rule | Invalid state it forbids |
 | --- | --- | --- | --- |
@@ -21,9 +23,10 @@ against a later commit bumps this stamp.
 | `CommandError<DecideErr, StreamsErr>` | 0011, 0010 | An ending without a receipt is classified by what the caller may do next: `Rejected`, `Load`, `RetryExhausted`, and `AppendTimedOut` each guarantee nothing was appended, while `Append` guarantees nothing at all - the backend may have committed before its acknowledgement was lost, so the caller never auto-retries it | One conflated failure class, leaving a caller to guess whether a retry is safe; a bare domain value riding a variant (payloads are `DecideErr`, `StreamsErr`, `VersionConflict`, `Duration`) |
 
 Private leaf type: `Loaded<State>` - the decision state paired with
-the position it was folded through, so suffix bookkeeping reads a
-folded entry count rather than re-deriving one; constructible only
-inside this module, from a store observation.
+the position it was folded through; constructible only inside this
+module, from a store observation. The fill selects the unseen suffix
+by that position through the stream reads, never by counting a
+materialized lane (the types gate dropped the fold-count helper).
 
 The parameter surface carries the two remaining contract lines:
 `metadata: EventMetadata` is the caller's envelope riding the write
@@ -50,8 +53,9 @@ shared vocabulary - a lock-timeout consumes none of it.
   test-side, not a production seam.
 - Hole inventory (`grep -n 'todo!()' src/streams/command.rs`, code
   sites only): 1 hole at the skeleton commit - `execute`'s body.
-  Trivial accessors (`CommittedEvents::{events, at, into_parts}`,
-  `Loaded::folded`) are implemented, per the practice.
+  Trivial accessors (`CommittedEvents::{events, at, into_parts}`)
+  are implemented, per the practice; `Loaded` carries its pair with
+  no helpers, its fold-count conversion dropped at the types gate.
   `clippy::todo` is not enabled (no lint table in this repo; warn
   would fail the fill gate); the grep inventory is the route.
 - Markers: `#[expect(unused_variables, reason = "todo!() body;
@@ -149,3 +153,22 @@ and session ids.
   reported its prose-lint check as unverified (denied); the owner side
   covers it, the harness pass being clean and the prose agent having
   returned no edits before the commit.
+- U(types) consensus, 2026-12-10, over the shared packet. The
+  coordinator, a frontier reviewer, and codex - the machine
+  default, after the ordered astra model proved account-gated -
+  each read it. Every seat returned PASS; no material dispute
+  arose, and the round-2 budget went unspent.
+  Numbered dispositions, all accepted. F2, the frontier's nuance on
+  position 5: decider-level composition is design guidance, no type
+  enforces it, and a heterogeneous merge needs a hand-written sum
+  type; the walkthrough answers now say so. F3, the frontier's
+  nuance on position 7: the uniqueness guarantee rests on the
+  registry claim append, and `load_category` feeds only the advisory
+  read model; the attribution is corrected. F4 through F7, codex's
+  revisions, landed in the Stage 1 amendment after the maintainer's
+  go. F4: the `stream_id` and `Streams`/`Decider` renames. F5: the
+  removal of `Loaded::folded()`, so suffix selection works by
+  position through the stream reads. F6: the `metadata`-per-execution
+  and `ctx`-per-retry doc lines on `execute`. F7: the commit-time
+  receipt semantics on the `Committed` arm. The gate stays open for
+  the maintainer's re-review.
