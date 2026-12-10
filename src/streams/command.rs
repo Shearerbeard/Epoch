@@ -116,29 +116,30 @@ pub enum CommandError<DecideErr, StreamsErr> {
     RetryExhausted(VersionConflict),
 }
 
-/// A read-model state paired with the stream position it was folded
-/// through. The loop's decision state rides the same shape: a state is
-/// only ever decided from alongside the position that produced it.
+/// A read-model state at the stream position it was observed at: one
+/// atomic observation, the state and its position taken from the same
+/// store read. No public constructor exists - only [`load`] and the
+/// loop mint this type, so a caller cannot hand-assemble the pair.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Loaded<State> {
-    /// The read-model state.
+pub struct VersionedState<State> {
+    /// The observed state.
     state: State,
-    /// The stream position the state was folded through.
+    /// The stream position the state was observed at.
     version: StreamVersion,
 }
 
-impl<State> Loaded<State> {
-    /// The folded state.
+impl<State> VersionedState<State> {
+    /// The observed state.
     pub fn state(&self) -> &State {
         &self.state
     }
 
-    /// The stream position the state was folded through.
+    /// The stream position the state was observed at.
     pub fn version(&self) -> StreamVersion {
         self.version
     }
 
-    /// Consume the load into its state and position.
+    /// Consume the observation into its state and position.
     pub fn into_parts(self) -> (State, StreamVersion) {
         (self.state, self.version)
     }
@@ -159,7 +160,7 @@ pub async fn load<Streams, Ev>(
     streams: &Streams,
     stream_id: &<Streams as EventStreams<Ev::Evt>>::Id,
     initial: Ev::State,
-) -> Result<Loaded<Ev::State>, <Streams as EventStreams<Ev::Evt>>::Error>
+) -> Result<VersionedState<Ev::State>, <Streams as EventStreams<Ev::Evt>>::Error>
 where
     Streams: EventStreams<Ev::Evt> + Send + Sync,
     Ev: Evolver,

@@ -22,12 +22,12 @@ read-model load axis - cut from the redesign/bootstrap tip
 | `CommittedEvents<E>` | 0011, 0003 | The command's own records and the position they reached travel as one value, the position 1-based and nonzero | A zero landing position; a tail the caller can mutate (fields are private; `events`, `at`, and `into_parts` are the whole surface) |
 | `CommandError<DecideErr, StreamsErr>` | 0011, 0010 | An ending without a receipt is classified by what the caller may do next: `Rejected`, `Load`, `RetryExhausted`, and `AppendTimedOut` each guarantee nothing was appended, while `Append` guarantees nothing at all - the backend may have committed before its acknowledgement was lost, so the caller never auto-retries it | One conflated failure class, leaving a caller to guess whether a retry is safe; a bare domain value riding a variant (payloads are `DecideErr`, `StreamsErr`, `VersionConflict`, `Duration`) |
 | `load` | 0011 | Any `Evolver` folds any stream's history into a read-model state from the caller's initial state, over any backend - the read-model axis the legacy `StateFromEventRepository` carried, decider-independent | A read-model welded to a decider (the evolver is a free axis); a missing stream reported as an error (the result is `initial` at `NoStream`) |
-| `Loaded<State>` | 0011, 0003 | A folded state and the stream position it was folded through travel as one value - the receipt of a `load`, and the loop's own decision bookkeeping | A state decided from without the position that produced it; a receipt the caller can mutate (fields are private; `state`, `version`, and `into_parts` are the whole surface) |
+| `VersionedState<State>` | 0011, 0003 | A read-model state at the stream position it was observed at - one atomic observation, the receipt of a `load`, and the loop's own decision bookkeeping | A state decided from without the position it was observed at; a hand-assembled pair (no public constructor; `state`, `version`, and `into_parts` are the whole surface) |
 
-The loop's bookkeeping rides the public `Loaded`: the fill selects
-the unseen suffix by that position through the stream reads, never
-by counting a materialized lane (the types gate dropped the
-fold-count helper).
+The loop's bookkeeping rides the public `VersionedState`: the fill
+selects the unseen suffix by that position through the stream
+reads, never by counting a materialized lane (the types gate
+dropped the fold-count helper).
 
 The parameter surface carries the two remaining contract lines:
 `metadata: EventMetadata` is the caller's envelope riding the write
@@ -56,9 +56,9 @@ shared vocabulary - a lock-timeout consumes none of it.
   sites only): 2 holes after the re-review repair - `execute`'s
   body and `load`'s. Trivial accessors
   (`CommittedEvents::{events, at, into_parts}`,
-  `Loaded::{state, version, into_parts}`) are implemented, per the
-  practice; the fold-count conversion stays dropped from the types
-  gate.
+  `VersionedState::{state, version, into_parts}`) are implemented,
+  per the practice; the fold-count conversion stays dropped from
+  the types gate.
   `clippy::todo` is not enabled (no lint table in this repo; warn
   would fail the fill gate); the grep inventory is the route.
 - Markers: `#[expect(unused_variables, reason = "todo!() body;
@@ -234,3 +234,13 @@ and session ids.
   drafted here. The `ReifyDecideSave` state-write disposition from
   the consensus round stands unchanged; this ruling covers the
   load half.
+- Maintainer's walkthrough ruling on the name `Loaded`, stop 2 of
+  the walkthrough: F13, a past-participle name
+  about provenance where the value's identity is state at an
+  atomic position. Disposition: accepted; the type is
+  `VersionedState<State>` now - the maintainer's own phrase for
+  it, a match for the crate's `Versioned*` family, and the typed
+  form of the pair `VersionedStateRepository::reify` returns as a
+  bare tuple - with the struct doc stating the atomic-observation
+  rule: state and position from one store read, minted only by
+  this module.
