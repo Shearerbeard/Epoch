@@ -195,7 +195,7 @@ pub async fn execute<Streams, Decider>(
 >
 where
     Streams: EventStreams<Decider::Evt> + Send + Sync,
-    Decider: DeciderWithContext,
+    Decider: DeciderWithContext + Evolver,
     Decider::State: Send + Sync,
     Decider::Ctx: Send + Sync,
     Decider::Err: Send + Sync,

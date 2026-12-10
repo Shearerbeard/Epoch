@@ -212,3 +212,13 @@ and session ids.
   the Stage 1 amendment had inadvertently reverted the maintainer's
   own `3af4769` heading fix while editing this record against a
   stale snapshot.
+- Maintainer's walkthrough of the repaired surface, 2026-12-10:
+  F11, the fold capability's absence from `execute`'s where-clause -
+  only `DeciderWithContext` was named, so the compose-with-`load`
+  call (the decider as `load`'s `Ev`, through the supertrait bound
+  at `decider.rs:15`) stayed invisible at the signature.
+  Disposition: accepted; the bound now spells
+  `DeciderWithContext + Evolver` - semantically redundant,
+  machine-visible. Pre-edit proof by the smallest check: a scratch
+  generic naming only the subtrait, with `load::<D>` in its body,
+  compiled clean on the supertrait alone.
