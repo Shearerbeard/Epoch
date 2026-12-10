@@ -80,7 +80,8 @@ The caveats any pulled implementation must hold:
   each entry for correlation.
 - Positions are implementation detail. Broker offsets are 0-based
   while `FeedPosition` is 1-based and nonzero; the mapping belongs
-  to the implementer, so long as ack stays monotonic.
+  to the implementer, so long as ack stays monotonic and the relay
+  assigns broker positions in the store's commit order.
 
 ## Consequences
 
