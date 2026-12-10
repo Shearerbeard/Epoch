@@ -24,6 +24,8 @@ options are recorded inside each record.
 | [0008](0008-decider-context-constrained-or-reified.md) | Injected decider context must be constrained or reified when it gates acceptance | proposed |
 | [0009](0009-private-tooling-seam.md) | Development coordination lives outside this repo | proposed |
 | [0010](0010-allocation-ledger-honest-cursor.md) | The event feed's cursor uses a single-writer funnel over committed events | proposed |
+| [0011](0011-command-loop-over-event-streams.md) | The command loop ships over EventStreams; a committed receipt gates effects | proposed |
+| [0012](0012-broker-backed-feeds-at-the-feed-seam.md) | Broker-backed feeds attach at the EventFeed seam when pulled, never at the store | proposed |
 
 ## Provenance
 
