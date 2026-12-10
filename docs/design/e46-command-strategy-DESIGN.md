@@ -73,10 +73,10 @@ append return:
 | `Committed`: events and the landed position, verified by re-load | pending stage 2 |
 | Fold-from-initial: the decision observes state evolved through the loaded events | pending stage 2 |
 | Conflict fold-suffix: a rival append mid-decision; the retry folds only the unseen suffix, never the prefix | pending stage 2 |
-| `RetryExhausted`: a stream that keeps moving; the last conflict surfaces | pending stage 2 |
+| `RetryExhausted`: a stream that keeps moving; the last conflict surfaces, after exactly the policy's attempts | pending stage 2 |
 | `Rejected`: the decider rejects; nothing appended | pending stage 2 |
 | `Append` unknown-outcome: one indeterminate backend fault; exactly one append attempt; no effect authorized | pending stage 2 |
-| `AppendTimedOut` budget: one lock-timeout before the budget's conflicts; the conflicts still receive every policy attempt | pending stage 2 |
+| `AppendTimedOut` surfaces: a scripted lock-timeout on the first append ends the execution at one attempt, the store unchanged; a loop that classifies the timeout as a conflict ends the same script in `RetryExhausted` | pending stage 2 |
 | Envelope: caller-supplied metadata lands stored, verified by re-load | pending stage 2 |
 | Single-stream scope: the execution touches exactly the named stream | pending stage 2 |
 
@@ -84,8 +84,8 @@ The card names three critical counterexamples. One is a loop that
 re-folds a consumed prefix on conflict, which the fold-suffix row
 must fail. Auto-retrying an indeterminate fault is another, owned
 by the unknown-outcome row. The third counterexample, a loop that
-charges lock-timeouts against the conflict budget, falls to the
-budget row.
+classifies a timeout as a conflict and so surfaces `RetryExhausted`
+where the record demands `AppendTimedOut`, falls to the timeout row.
 
 Exclusion rows - the surfaces this suite deliberately leaves
 uncovered:
@@ -133,6 +133,19 @@ and session ids.
   session, the same class. Gate A sits with the pinned
   `rust-reviewer`, read at dispatch from the harness pin files, a
   family independent of every author on this range.
-- Gate A slot 1 (skeleton review, both question sets): open at this
-  commit; numbered findings and dispositions appended here when it
-  returns.
+- Gate A slot 1 (2026-12-10, one fresh reviewer over the skeleton
+  commit, both question sets): one blocking finding, no type-surface
+  defect. F1, blocking: the manifest's timeout-budget row demanded a
+  scenario the accepted contract contradicts. An execution that
+  surfaces `AppendTimedOut` has ended; it cannot also make conflict
+  attempts. A fresh execution's by-value policy proves nothing about
+  a spent one. Disposition: accepted. The row now states the
+  observable semantics. A scripted first-append timeout ends the
+  execution at one attempt, the store unchanged, and the wrong loop
+  it rejects classifies the timeout as a conflict and surfaces
+  `RetryExhausted` instead. Conflict-attempt accounting stays with the `RetryExhausted`
+  row. The type surface is unchanged, and the corrected row
+  re-enters independent review at the Stage 2 test gate. The reviewer
+  reported its prose-lint check as unverified (denied); the owner side
+  covers it, the harness pass being clean and the prose agent having
+  returned no edits before the commit.
