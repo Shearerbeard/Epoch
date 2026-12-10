@@ -68,6 +68,10 @@ moving to.
 
 The contract this record gates:
 
+- One execution runs one command against one stream. A command
+  whose events must commit across streams composes through
+  `AtomicStreams` directly or through a saga, never through this
+  loop.
 - One execution loads the stream, folds from the caller's initial
   state, decides, and appends at the loaded version; a conflict
   reloads and folds only the suffix.
@@ -81,6 +85,8 @@ The contract this record gates:
 - The envelope rides the write path: the caller supplies the
   metadata map, and the framework records it at append (ADR 0010's
   keyed envelope seam).
+- The caller's retry policy governs conflict retries; a lock-timeout
+  consumes none of that budget.
 
 ## Consequences
 
