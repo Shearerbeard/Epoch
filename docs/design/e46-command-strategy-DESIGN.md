@@ -18,7 +18,7 @@ read-model load axis - cut from the redesign/bootstrap tip
 | Public item | ADR | Business rule | Invalid state it forbids |
 | --- | --- | --- | --- |
 | `execute` | 0011 | One execution runs one command against one stream: load, fold from the caller's initial state, decide, append at the loaded version, and on conflict reload and fold only the unseen suffix, under the caller's retry policy | A cross-stream command entering this loop (it composes through `AtomicStreams` or a saga instead); an effect performed inside the loop; an append retried on an unknown outcome; a lock-timeout charged against the conflict budget |
-| `CommandReceipt<E>` | 0011 | An execution reports exactly one of two endings - the decider proposed nothing, or these events are now the stream's tail - and only the committed arm authorizes the caller's effects | "Committed" without a landed position; empty and committed at once; effects authorized by any error arm |
+| `CommitReceipt<E>` | 0011 | The receipt for one execution's committed events, either ending - nothing proposed, or these events now the stream's tail - with only the committed arm authorizing the caller's effects | "Committed" without a landed position; empty and committed at once; a receipt carrying command data (correlation rides the metadata envelope) |
 | `CommittedEvents<E>` | 0011, 0003 | The command's own records and the position they reached travel as one value, the position 1-based and nonzero | A zero landing position; a tail the caller can mutate (fields are private; `events`, `at`, and `into_parts` are the whole surface) |
 | `CommandError<DecideErr, StreamsErr>` | 0011, 0010 | An ending without a receipt is classified by what the caller may do next: `Rejected`, `Load`, `RetryExhausted`, and `AppendTimedOut` each guarantee nothing was appended, while `Append` guarantees nothing at all - the backend may have committed before its acknowledgement was lost, so the caller never auto-retries it | One conflated failure class, leaving a caller to guess whether a retry is safe; a bare domain value riding a variant (payloads are `DecideErr`, `StreamsErr`, `VersionConflict`, `Duration`) |
 | `load` | 0011 | Any `Evolver` folds any stream's history into a read-model state from the caller's initial state, over any backend - the read-model axis the legacy `StateFromEventRepository` carried, decider-independent | A read-model welded to a decider (the evolver is a free axis); a missing stream reported as an error (the result is `initial` at `NoStream`) |
@@ -244,3 +244,13 @@ and session ids.
   bare tuple - with the struct doc stating the atomic-observation
   rule: state and position from one store read, minted only by
   this module.
+- Maintainer's post-compaction walkthrough finding, 2026-12-10:
+  F14, the name `CommandReceipt` - a wrapper around
+  `CommittedEvents` claiming command-ness it does not carry; the
+  receipt reports event commits. Disposition: accepted; the type
+  is `CommitReceipt<E>` now, arms unchanged, with the doc stating
+  why the empty ending lives outside the payload ("empty and
+  committed at once" stays unrepresentable, the write side's dual
+  of `StreamState::Missing`) and why no command data rides it:
+  the caller already has the command it passed, and correlation
+  rides the metadata envelope.

@@ -31,9 +31,14 @@ use super::{
     EventBatch, EventMetadata, EventStreams, StreamSequence, StreamVersion, VersionConflict,
 };
 
-/// What one command execution committed.
+/// The receipt for one execution's committed events. Carries no
+/// command data by design: the caller already has the command it
+/// passed, and correlation rides the metadata envelope. `NoEvents`
+/// sits outside [`CommittedEvents`] so that "empty and committed at
+/// once" stays unrepresentable - the write side's dual of
+/// `StreamState::Missing`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CommandReceipt<E> {
+pub enum CommitReceipt<E> {
     /// The decider proposed no events; nothing was appended and the
     /// stream is unchanged.
     NoEvents,
@@ -191,7 +196,7 @@ pub async fn execute<Streams, Decider>(
     metadata: EventMetadata,
     retry: RetryPolicy,
 ) -> Result<
-    CommandReceipt<Decider::Evt>,
+    CommitReceipt<Decider::Evt>,
     CommandError<Decider::Err, <Streams as EventStreams<Decider::Evt>>::Error>,
 >
 where
