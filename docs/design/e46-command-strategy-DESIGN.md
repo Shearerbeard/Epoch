@@ -4,16 +4,16 @@ Layer-1 typed-holes skeleton for the command loop over
 `EventStreams`, `src/streams/command.rs`. The panel reads the
 skeleton commit against ADR 0011 - the maintainer accepted it on
 2026-12-10, in the same PR as ADR 0012 - with this record as the
-map. Revision 2, after the skeleton's Gate A and the maintainer's
-U(types) consensus round; the ledger below carries every
-disposition.
+map. Revision 3, after the skeleton's Gate A, the U(types)
+consensus round, and the maintainer's re-review repair; the ledger
+below carries every disposition.
 
-Anchor stamp: the surface this record maps is the Stage 1
-amendment on `card/e46` - the skeleton plus the types-gate
-revision - cut from the redesign/bootstrap tip `ff30959`.
-Re-verifying against a later commit bumps this stamp.
+Anchor stamp: the surface this record maps is the re-review
+amendment on `card/e46` - the Stage 1 amendment plus the restored
+read-model load axis - cut from the redesign/bootstrap tip
+`ff30959`. Re-verifying against a later commit bumps this stamp.
 
-## Type-to-ADR and business-rule map
+## Type relationships
 
 | Public item | ADR | Business rule | Invalid state it forbids |
 | --- | --- | --- | --- |
@@ -21,12 +21,13 @@ Re-verifying against a later commit bumps this stamp.
 | `CommandReceipt<E>` | 0011 | An execution reports exactly one of two endings - the decider proposed nothing, or these events are now the stream's tail - and only the committed arm authorizes the caller's effects | "Committed" without a landed position; empty and committed at once; effects authorized by any error arm |
 | `CommittedEvents<E>` | 0011, 0003 | The command's own records and the position they reached travel as one value, the position 1-based and nonzero | A zero landing position; a tail the caller can mutate (fields are private; `events`, `at`, and `into_parts` are the whole surface) |
 | `CommandError<DecideErr, StreamsErr>` | 0011, 0010 | An ending without a receipt is classified by what the caller may do next: `Rejected`, `Load`, `RetryExhausted`, and `AppendTimedOut` each guarantee nothing was appended, while `Append` guarantees nothing at all - the backend may have committed before its acknowledgement was lost, so the caller never auto-retries it | One conflated failure class, leaving a caller to guess whether a retry is safe; a bare domain value riding a variant (payloads are `DecideErr`, `StreamsErr`, `VersionConflict`, `Duration`) |
+| `load` | 0011 | Any `Evolver` folds any stream's history into a read-model state from the caller's initial state, over any backend - the read-model axis the legacy `StateFromEventRepository` carried, decider-independent | A read-model welded to a decider (the evolver is a free axis); a missing stream reported as an error (the result is `initial` at `NoStream`) |
+| `Loaded<State>` | 0011, 0003 | A folded state and the stream position it was folded through travel as one value - the receipt of a `load`, and the loop's own decision bookkeeping | A state decided from without the position that produced it; a receipt the caller can mutate (fields are private; `state`, `version`, and `into_parts` are the whole surface) |
 
-Private leaf type: `Loaded<State>` - the decision state paired with
-the position it was folded through; constructible only inside this
-module, from a store observation. The fill selects the unseen suffix
-by that position through the stream reads, never by counting a
-materialized lane (the types gate dropped the fold-count helper).
+The loop's bookkeeping rides the public `Loaded`: the fill selects
+the unseen suffix by that position through the stream reads, never
+by counting a materialized lane (the types gate dropped the
+fold-count helper).
 
 The parameter surface carries the two remaining contract lines:
 `metadata: EventMetadata` is the caller's envelope riding the write
@@ -39,8 +40,8 @@ shared vocabulary - a lock-timeout consumes none of it.
 - `command` is a new public module under `streams`. The wiring in
   `src/streams.rs` adds one `pub mod` line and names the module in
   the surface doc; nothing else in the tree moves.
-- Reaches into: `crate::decider::DeciderWithContext` (through
-  `Evolver`, the shared contract ADR 0011 accepts unchanged),
+- Reaches into: `crate::decider::{DeciderWithContext, Evolver}` (the
+  shared contract ADR 0011 accepts unchanged),
   `super::{EventBatch, EventMetadata, EventStreams, StreamSequence,
   StreamVersion, VersionConflict}` (the public stream surface), and
   `super::retry::RetryPolicy` (a private sibling module, re-exported
@@ -52,16 +53,18 @@ shared vocabulary - a lock-timeout consumes none of it.
   skeleton. Stage 2 owns the fault-injecting fixture, and it is
   test-side, not a production seam.
 - Hole inventory (`grep -n 'todo!()' src/streams/command.rs`, code
-  sites only): 1 hole at the skeleton commit - `execute`'s body.
-  Trivial accessors (`CommittedEvents::{events, at, into_parts}`)
-  are implemented, per the practice; `Loaded` carries its pair with
-  no helpers, its fold-count conversion dropped at the types gate.
+  sites only): 2 holes after the re-review repair - `execute`'s
+  body and `load`'s. Trivial accessors
+  (`CommittedEvents::{events, at, into_parts}`,
+  `Loaded::{state, version, into_parts}`) are implemented, per the
+  practice; the fold-count conversion stays dropped from the types
+  gate.
   `clippy::todo` is not enabled (no lint table in this repo; warn
   would fail the fill gate); the grep inventory is the route.
 - Markers: `#[expect(unused_variables, reason = "todo!() body;
-  filled by E46")]` on `execute`, the one parameter-taking hole, and
-  `#![allow(dead_code)]` at module entry. The fill unit sweeps both
-  by hand when the body lands; a green fill alone does not
+  filled by E46")]` on each parameter-taking hole, `execute` and
+  `load`, and `#![allow(dead_code)]` at module entry. The fill unit
+  sweeps both by hand when the body lands; a green fill alone does not
   establish the sweep (the known marker limit).
 
 ## The coverage manifest
@@ -83,6 +86,9 @@ append return:
 | `AppendTimedOut` surfaces: a scripted lock-timeout on the first append ends the execution at one attempt, the store unchanged; a loop that classifies the timeout as a conflict ends the same script in `RetryExhausted` | pending stage 2 |
 | Envelope: caller-supplied metadata lands stored, verified by re-load | pending stage 2 |
 | Single-stream scope: the execution touches exactly the named stream | pending stage 2 |
+| `load` through a standalone evolver: a projection that is not the test decider's own `evolve` folds a seeded stream; the folded state is checked against independent expectations | pending stage 2 |
+| `load` on a missing stream: `initial` at `NoStream`, never an error | pending stage 2 |
+| Composition axes: the `execute` and `load` bounds monomorphize over the fixture backend and each feature-gated in-crate backend; the bounds are the compile-time enforcement, and each pairing is a witness that compiles and runs | pending stage 2 |
 
 The card names three critical counterexamples. One is a loop that
 re-folds a consumed prefix on conflict, which the fold-suffix row
@@ -172,3 +178,37 @@ and session ids.
   and `ctx`-per-retry doc lines on `execute`. F7: the commit-time
   receipt semantics on the `Committed` arm. The gate stays open for
   the maintainer's re-review.
+- Maintainer's re-review of the types gate, 2026-12-10, over the
+  Stage 1 amendment: conditional approval naming three conditions,
+  dispositioned individually. F8, the evolver contract: the legacy
+  load axis - `StateFromEventRepository`, generic over `Ev:
+  Evolver` against any repository (`strategies/mod.rs:15-62`) - had
+  no successor on the streams surface, and the loop's only fold in
+  scope was the decider's own. Disposition: accepted.
+  `load<Streams, Ev>` joins the module and `Loaded<State>` becomes
+  its public receipt; `execute` is unchanged, because the legacy
+  `LoadDecideAppend` loop also folded through the decider's own
+  `evolve` (`strategies/mod.rs:119,155`) - the independence lives in
+  the load layer, restored, not in a re-plumbed loop. F9, the
+  composition policies in tests: compile-time enforcement by the
+  bounds (`streams.rs:462-465`); runtime demonstration - one Stage 2
+  test per axis combination over real implementations, per the
+  manifest's composition row and its standalone-evolver row for the
+  axis independence. Disposition: accepted. F10, hierarchical errors: the
+  separation exists at the trait level - `AppendError`
+  (`streams.rs:420-438`) obliges every backend to separate a
+  conflict, a lock timeout, and a mechanical fault, and
+  `CommandError` carries the version structs through
+  `RetryExhausted` - but the mapping was invisible on the enum
+  itself. Disposition: the visibility half is accepted; the enum's
+  docs now state which `AppendError` arm each ending absorbs. The
+  evolve-error half is rejected with reason:
+  `Evolver::evolve` is infallible by the crate's contract
+  (`decider.rs:27-31`), and the legacy folds carried no error path
+  either (`strategies/mod.rs:31-36,119,155`), so no such failure
+  mode exists to represent; a fallible fold is a contract change
+  that returns to the maintainer, never a fill-time invention. The
+  repair commit also restores the `## Type relationships` heading:
+  the Stage 1 amendment had inadvertently reverted the maintainer's
+  own `3af4769` heading fix while editing this record against a
+  stale snapshot.

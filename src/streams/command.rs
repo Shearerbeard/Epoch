@@ -4,6 +4,13 @@
 //! again; the caller receives a receipt for the events this command
 //! committed, or learns that the decision was empty.
 //!
+//! Both layers of the command contract live here, as
+//! `StateFromEventRepository` and `LoadDecideAppend` lived in
+//! `strategies`: [`load`] folds a stream into a read-model state
+//! through any [`Evolver`](crate::decider::Evolver), chosen
+//! independently of any decider, while [`execute`] runs the loop and
+//! folds through the decider's own `evolve`, as the legacy loop did.
+//!
 //! Epoch owns the transaction control flow here; the domain owns
 //! `decide` and `evolve`. This entry point never performs the caller's
 //! effects: only a returned `Committed` receipt authorizes them. A
@@ -17,7 +24,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-use crate::decider::DeciderWithContext;
+use crate::decider::{DeciderWithContext, Evolver};
 
 use super::retry::RetryPolicy;
 use super::{
@@ -64,6 +71,20 @@ impl<E> CommittedEvents<E> {
 
 /// Why a command execution ended without a committed receipt.
 ///
+/// The append taxonomy the trait already fixes governs these arms:
+/// [`AppendError`](super::AppendError) obliges every backend to
+/// separate a conflict, a retryable lock timeout, and the backend's
+/// own fault. The loop peels a conflict out for retry, and on an
+/// exhausted budget the last observed one - with its expected and
+/// actual versions - is carried by `RetryExhausted`. The remaining
+/// arms surface by concern: a lock timeout lands in `AppendTimedOut`,
+/// and the backend's mechanical fault lands in `Append` with the
+/// backend's own error. A load failure is mechanical by construction,
+/// because a read cannot conflict, and the fold cannot fail at all:
+/// [`Evolver::evolve`](crate::decider::Evolver::evolve) is infallible
+/// by the crate's contract, so no evolve-error class exists to
+/// represent.
+///
 /// `Rejected`, `Load`, `RetryExhausted`, and `AppendTimedOut` guarantee
 /// that nothing was appended. `Append` does not: the backend may have
 /// committed before its acknowledgement was lost.
@@ -72,13 +93,15 @@ pub enum CommandError<DecideErr, StreamsErr> {
     /// The decider rejected the command; nothing was appended.
     #[error("the decider rejected the command")]
     Rejected(DecideErr),
-    /// The stream could not be loaded; nothing was appended.
+    /// The stream could not be loaded: the backend's own error, and a
+    /// read cannot conflict. Nothing was appended.
     #[error("loading the stream failed")]
     Load(StreamsErr),
-    /// The append returned a backend fault whose commit outcome is
-    /// unknown: the backend may have committed before the
-    /// acknowledgement was lost. Never retry this automatically; only a
-    /// returned `Committed` receipt authorizes effects.
+    /// The append returned the backend's mechanical fault - the
+    /// `Backend` arm of [`AppendError`](super::AppendError) - whose
+    /// commit outcome is unknown: the backend may have committed before
+    /// the acknowledgement was lost. Never retry this automatically;
+    /// only a returned `Committed` receipt authorizes effects.
     #[error("the append's commit outcome is unknown")]
     Append(StreamsErr),
     /// The append's serialized wait expired; under the existing append
@@ -93,19 +116,67 @@ pub enum CommandError<DecideErr, StreamsErr> {
     RetryExhausted(VersionConflict),
 }
 
-/// The state a decision is made from, paired with the stream position it
-/// was folded through.
-struct Loaded<State> {
-    /// The decision state.
+/// A read-model state paired with the stream position it was folded
+/// through. The loop's decision state rides the same shape: a state is
+/// only ever decided from alongside the position that produced it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loaded<State> {
+    /// The read-model state.
     state: State,
     /// The stream position the state was folded through.
     version: StreamVersion,
+}
+
+impl<State> Loaded<State> {
+    /// The folded state.
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    /// The stream position the state was folded through.
+    pub fn version(&self) -> StreamVersion {
+        self.version
+    }
+
+    /// Consume the load into its state and position.
+    pub fn into_parts(self) -> (State, StreamVersion) {
+        (self.state, self.version)
+    }
+}
+
+/// Fold one stream's recorded history into a read-model state through
+/// any [`Evolver`], starting from the caller's `initial` state. This is
+/// the read-model axis of the command contract, carried over from the
+/// legacy `StateFromEventRepository` load: the evolver is chosen
+/// independently of any decider - a projection, a snapshot rebuilder, or
+/// the decider's own `evolve` all compose with any [`EventStreams`]
+/// backend.
+///
+/// A missing stream is not an error: the result is the caller's
+/// `initial`, folded through nothing, at `NoStream`.
+#[expect(unused_variables, reason = "todo!() body; filled by E46")]
+pub async fn load<Streams, Ev>(
+    streams: &Streams,
+    stream_id: &<Streams as EventStreams<Ev::Evt>>::Id,
+    initial: Ev::State,
+) -> Result<Loaded<Ev::State>, <Streams as EventStreams<Ev::Evt>>::Error>
+where
+    Streams: EventStreams<Ev::Evt> + Send + Sync,
+    Ev: Evolver,
+    Ev::State: Send + Sync,
+    Ev::Evt: Send + Sync + std::fmt::Debug,
+{
+    todo!()
 }
 
 /// Run one command against one stream: load, evolve, decide, and append
 /// at the loaded version. A version conflict reloads, folds the unseen
 /// entries, and decides again under `retry`. Returns the events this
 /// command appended, or `NoEvents` when the decision was empty.
+///
+/// The loop folds through the decider's own `evolve`, as the legacy
+/// `LoadDecideAppend` loop did; a read-model folded any other way is
+/// [`load`]'s to express, with the evolver chosen independently.
 ///
 /// The `metadata` envelope rides every record this execution appends,
 /// and the caller's `ctx` is reused on every retry attempt.
