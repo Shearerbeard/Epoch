@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0-beta.5] - 2026-12-10
+
 ### Added
 
 - `streams::command` runs a decider's command against one stream.
@@ -196,7 +198,8 @@ version. It was not a crates.io release of `epoch-journal`. That
 code line introduced deciders, repository abstractions, and
 optimistic concurrency. Git history holds its detailed changes.
 
-[Unreleased]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-beta.4...HEAD
+[Unreleased]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-beta.5...HEAD
+[0.2.0-beta.5]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-beta.4...v0.2.0-beta.5
 [0.2.0-beta.4]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-beta.3...v0.2.0-beta.4
 [0.2.0-beta.3]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-beta.2...v0.2.0-beta.3
 [0.2.0-beta.2]: https://github.com/Shearerbeard/Epoch/compare/v0.2.0-beta.1...v0.2.0-beta.2
