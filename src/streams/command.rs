@@ -18,7 +18,6 @@
 //! committed before its acknowledgement was lost - so it authorizes
 //! neither effects nor an automatic retry. Every appended record
 //! carries the envelope the caller supplies.
-#![allow(dead_code)]
 
 use std::time::Duration;
 
@@ -28,7 +27,8 @@ use crate::decider::{DeciderWithContext, Evolver};
 
 use super::retry::RetryPolicy;
 use super::{
-    EventBatch, EventMetadata, EventStreams, StreamSequence, StreamVersion, VersionConflict,
+    AppendError, EventBatch, EventMetadata, EventStreams, ExpectedVersion, RecordedEvent,
+    StreamSequence, StreamState, StreamVersion, VersionConflict,
 };
 
 /// The receipt for one execution's committed events. Carries no
@@ -160,7 +160,6 @@ impl<State> VersionedState<State> {
 ///
 /// A missing stream is not an error: the result is the caller's
 /// `initial`, folded through nothing, at `NoStream`.
-#[expect(unused_variables, reason = "todo!() body; filled by E46")]
 pub async fn load<Streams, Ev>(
     streams: &Streams,
     stream_id: &<Streams as EventStreams<Ev::Evt>>::Id,
@@ -172,7 +171,21 @@ where
     Ev::State: Send + Sync,
     Ev::Evt: Send + Sync + std::fmt::Debug,
 {
-    todo!()
+    let (state, version) = match streams.load_stream(stream_id).await? {
+        StreamState::Missing => (initial, StreamVersion::NoStream),
+        StreamState::Present(history) => {
+            let entries = history.into_entries();
+            let head = entries
+                .last()
+                .expect("a present history holds at least one entry")
+                .position();
+            let folded = entries.into_iter().fold(initial, |state, entry| {
+                Ev::evolve(state, entry.record().event())
+            });
+            (folded, StreamVersion::Exact(head))
+        }
+    };
+    Ok(VersionedState { state, version })
 }
 
 /// Run one command against one stream: load, evolve, decide, and append
@@ -186,7 +199,6 @@ where
 ///
 /// The `metadata` envelope rides every record this execution appends,
 /// and the caller's `ctx` is reused on every retry attempt.
-#[expect(unused_variables, reason = "todo!() body; filled by E46")]
 pub async fn execute<Streams, Decider>(
     streams: &Streams,
     stream_id: &<Streams as EventStreams<Decider::Evt>>::Id,
@@ -207,7 +219,78 @@ where
     Decider::Err: Send + Sync,
     Decider::Evt: Send + Sync + std::fmt::Debug,
 {
-    todo!()
+    let (mut state, mut version, mut folded_through) = match streams
+        .load_stream(stream_id)
+        .await
+        .map_err(CommandError::Load)?
+    {
+        StreamState::Missing => (initial, StreamVersion::NoStream, None),
+        StreamState::Present(history) => {
+            let entries = history.into_entries();
+            let head = entries
+                .last()
+                .expect("a present history holds at least one entry")
+                .position();
+            let folded = entries.into_iter().fold(initial, |state, entry| {
+                Decider::evolve(state, entry.record().event())
+            });
+            (folded, StreamVersion::Exact(head), Some(head))
+        }
+    };
+
+    let mut delays = retry.delays();
+    let mut attempts_left = retry.attempts();
+    loop {
+        let decided = Decider::decide(ctx, &state, cmd).map_err(CommandError::Rejected)?;
+        if decided.is_empty() {
+            return Ok(CommitReceipt::NoEvents);
+        }
+        let batch = EventBatch::from_records(
+            decided
+                .into_iter()
+                .map(|event| RecordedEvent::keyed(event, metadata.clone()))
+                .collect(),
+        )
+        .expect("a nonempty decision holds at least one event");
+
+        match streams
+            .append(ExpectedVersion::from(version), stream_id, &batch)
+            .await
+        {
+            Ok(at) => {
+                return Ok(CommitReceipt::Committed(CommittedEvents {
+                    events: batch,
+                    at,
+                }))
+            }
+            Err(AppendError::Conflict(conflict)) => {
+                attempts_left -= 1;
+                if attempts_left == 0 {
+                    return Err(CommandError::RetryExhausted(conflict));
+                }
+                tokio::time::sleep(delays.next().expect("a wait per conflict retry")).await;
+                // The prefix before `folded_through` is already in
+                // `state`; the reload folds only the unseen suffix.
+                let from = folded_through.map(|position| {
+                    StreamSequence::new(position.get() + 1)
+                        .expect("the position after a folded entry is nonzero")
+                });
+                let slice = streams
+                    .load_stream_from(stream_id, from)
+                    .await
+                    .map_err(CommandError::Load)?;
+                state = slice.entries().iter().fold(state, |state, entry| {
+                    Decider::evolve(state, entry.record().event())
+                });
+                version = slice.at();
+                if let Some(last) = slice.entries().last() {
+                    folded_through = Some(last.position());
+                }
+            }
+            Err(AppendError::LockTimeout(wait)) => return Err(CommandError::AppendTimedOut(wait)),
+            Err(AppendError::Backend(fault)) => return Err(CommandError::Append(fault)),
+        }
+    }
 }
 
 #[cfg(all(test, feature = "in_memory"))]
