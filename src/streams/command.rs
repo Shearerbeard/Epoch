@@ -214,7 +214,7 @@ where
 mod tests {
     use std::collections::VecDeque;
     use std::fmt::Debug;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
     use std::sync::Mutex;
 
     use assert_matches::assert_matches;
@@ -375,13 +375,15 @@ mod tests {
     /// The test-local fault-injecting `EventStreams` fixture. Every
     /// read delegates to the wrapped in-memory store; each `append`
     /// first consumes one scripted step, and an exhausted script
-    /// passes the append through. The two fault paths the coverage
-    /// manifest assigns to it - the indeterminate backend fault and
-    /// the lock timeout - are deterministic here, which a live
-    /// backend cannot promise. A fixture, not production logic.
+    /// passes the append through. The fault paths the coverage
+    /// manifest assigns to it - the indeterminate backend fault, the
+    /// lock timeout, and the failed read - are deterministic here,
+    /// which a live backend cannot promise. A fixture, not
+    /// production logic.
     struct FaultScripted<E> {
         inner: InMemoryEventStreams<E>,
         script: Mutex<VecDeque<ScriptedStep<E>>>,
+        read_faults: AtomicI64,
         append_calls: AtomicU64,
     }
 
@@ -391,6 +393,7 @@ mod tests {
             Self {
                 inner,
                 script: Mutex::new(VecDeque::new()),
+                read_faults: AtomicI64::new(0),
                 append_calls: AtomicU64::new(0),
             }
         }
@@ -400,8 +403,21 @@ mod tests {
             Self {
                 inner,
                 script: Mutex::new(steps.into_iter().collect()),
+                read_faults: AtomicI64::new(0),
                 append_calls: AtomicU64::new(0),
             }
+        }
+
+        /// Script the next `faults` read calls to fail, whichever
+        /// read path the loop takes; later reads pass through.
+        fn with_failing_reads(mut self, faults: u32) -> Self {
+            self.read_faults = AtomicI64::new(i64::from(faults));
+            self
+        }
+
+        /// Consume one scripted read fault, if any remain.
+        fn take_read_fault(&self) -> bool {
+            self.read_faults.fetch_sub(1, Ordering::SeqCst) > 0
         }
 
         /// How many append calls this fixture has witnessed.
@@ -418,6 +434,9 @@ mod tests {
         type Error = ScriptedFaultError;
 
         async fn load_stream(&self, id: &Self::Id) -> Result<StreamState<E>, Self::Error> {
+            if self.take_read_fault() {
+                return Err(ScriptedFaultError);
+            }
             Ok(self
                 .inner
                 .load_stream(id)
@@ -430,6 +449,9 @@ mod tests {
             id: &Self::Id,
             from: Option<StreamSequence>,
         ) -> Result<StreamSlice<E>, Self::Error> {
+            if self.take_read_fault() {
+                return Err(ScriptedFaultError);
+            }
             Ok(self
                 .inner
                 .load_stream_from(id, from)
@@ -443,6 +465,9 @@ mod tests {
             range: std::ops::RangeInclusive<StreamSequence>,
             limit: usize,
         ) -> Result<StreamSlice<E>, Self::Error> {
+            if self.take_read_fault() {
+                return Err(ScriptedFaultError);
+            }
             Ok(self
                 .inner
                 .load_stream_page(id, range, limit)
@@ -456,6 +481,9 @@ mod tests {
             Vec<CategoryEvent<Self::Id, E>>,
             LoadError<Self::Error, <Self::Id as StreamId>::ParseError>,
         > {
+            if self.take_read_fault() {
+                return Err(LoadError::Backend(ScriptedFaultError));
+            }
             Ok(self
                 .inner
                 .load_category()
@@ -738,47 +766,71 @@ mod tests {
         );
     }
 
-    /// The `RetryExhausted` row: a stream that keeps moving spends
-    /// exactly the policy's attempts, and the last observed conflict
-    /// surfaces. The heads run 2 -> 3 -> 4 -> 5 across the rival
-    /// appends, so the final attempt asserted 4 against a head of 5.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_moving_stream_exhausts_the_budget_with_the_last_conflict() {
+    /// The moving-stream scenario at one caller-selected budget. The
+    /// stream gains one rival event per append attempt, so attempt
+    /// `k` asserts the head `2 + k - 1` against the rival-moved head
+    /// `2 + k`, and the budget exhausts with the last conflict
+    /// carrying exactly those positions.
+    async fn moving_stream_exhausts(budget: u32) {
         let store = InMemoryEventStreams::<ProbeEvent>::new();
         seed(&store, "probe", &[1, 2]).await;
-        let keep_moving: Vec<ScriptedStep<ProbeEvent>> = (0..3)
+        let keep_moving: Vec<ScriptedStep<ProbeEvent>> = (0..budget)
             .map(|_| ScriptedStep::RivalThenAppend(noted(&[100])))
             .collect();
         let fixture = FaultScripted::scripted(store.clone(), keep_moving);
 
-        let outcome = commit(&fixture, "probe").await;
+        let outcome = execute::<FaultScripted<ProbeEvent>, ProbeDecider>(
+            &fixture,
+            &"probe".to_owned(),
+            Tally::default(),
+            &(),
+            &ProbeCommand::Commit,
+            EventMetadata::new(),
+            attempts(budget),
+        )
+        .await;
 
         let expected_conflict = VersionConflict::new(
-            ExpectedVersion::Exact(position(4)),
-            StreamVersion::Exact(position(5)),
+            ExpectedVersion::Exact(position(u64::from(budget) + 1)),
+            StreamVersion::Exact(position(u64::from(budget) + 2)),
         )
-        .expect("four asserted against five is a conflict");
+        .expect("the asserted head against the rival-moved head is a conflict");
         assert_matches!(
             outcome,
             Err(CommandError::RetryExhausted(conflict)) if conflict == expected_conflict
         );
         assert_eq!(
             fixture.append_calls(),
-            3,
-            "exactly the policy's three attempts"
+            u64::from(budget),
+            "exactly the policy's attempts at this budget"
         );
         let reloaded = store
             .load_stream(&"probe".to_owned())
             .await
             .expect("in-memory reads never fail");
         let events = reloaded_events(reloaded);
-        assert_eq!(events.len(), 5, "two seeded events plus three rivals");
+        assert_eq!(
+            events.len(),
+            2 + budget as usize,
+            "two seeded events plus one rival per attempt"
+        );
         assert!(
             events
                 .iter()
                 .all(|event| matches!(event, ProbeEvent::Noted(_))),
             "the moving command landed nothing"
         );
+    }
+
+    /// The `RetryExhausted` row: a stream that keeps moving spends
+    /// exactly the policy's attempts, and the last observed conflict
+    /// surfaces. The scenario runs at two different caller budgets,
+    /// so a loop that hard-codes any single attempt count fails one
+    /// of the two.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_moving_stream_exhausts_the_budget_with_the_last_conflict() {
+        moving_stream_exhausts(2).await;
+        moving_stream_exhausts(4).await;
     }
 
     /// The `Rejected` row: the decider rejects, and the store
@@ -809,6 +861,32 @@ mod tests {
             vec![ProbeEvent::Noted(1)]
         );
         assert_eq!(reloaded.version(), StreamVersion::Exact(position(1)));
+    }
+
+    /// The `Load` row: a failed read ends the execution with nothing
+    /// appended, whichever read path the loop takes, and the store
+    /// re-loads unchanged. A loop that treats a failed load as a
+    /// missing stream and appends anyway fails the append count.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_read_ends_the_execution_with_nothing_appended() {
+        let store = InMemoryEventStreams::<ProbeEvent>::new();
+        seed(&store, "probe", &[1]).await;
+        let fixture = FaultScripted::scripted(store.clone(), Vec::new()).with_failing_reads(1);
+
+        let outcome = commit(&fixture, "probe").await;
+
+        assert_matches!(outcome, Err(CommandError::Load(ScriptedFaultError)));
+        assert_eq!(
+            fixture.append_calls(),
+            0,
+            "a failed read ends the execution before any append"
+        );
+        let reloaded = store
+            .load_stream(&"probe".to_owned())
+            .await
+            .expect("in-memory reads never fail");
+        assert_eq!(reloaded.version(), StreamVersion::Exact(position(1)));
+        assert_eq!(reloaded_events(reloaded), vec![ProbeEvent::Noted(1)]);
     }
 
     /// The `Append` unknown-outcome row: one indeterminate backend

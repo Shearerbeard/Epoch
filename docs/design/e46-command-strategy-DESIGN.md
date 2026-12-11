@@ -88,6 +88,7 @@ append return:
 | Single-stream scope: the execution touches exactly the named stream | `the_execution_touches_exactly_the_named_stream` |
 | `load` through a standalone evolver: a projection that is not the test decider's own `evolve` folds a seeded stream; the folded state is checked against independent expectations | `load_folds_through_a_standalone_evolver` |
 | `load` on a missing stream: `initial` at `NoStream`, never an error | `load_on_a_missing_stream_returns_the_initial_state` |
+| `Load` failure: a scripted read fault ends the execution with nothing appended on every read path, verified by re-load | `a_failed_read_ends_the_execution_with_nothing_appended` |
 | Composition axes: the `execute` and `load` bounds monomorphize over the fixture backend and each feature-gated in-crate backend; the bounds are the compile-time enforcement, and each pairing is a witness that compiles and runs | `the_bounds_compose_over_the_fault_fixture`, `the_bounds_compose_over_the_in_memory_backend`, `the_bounds_compose_over_the_sqlite_backend` (feature `sqlite`); the postgres pairing is compile-time only, per the note below |
 
 Stage 2 landed the suite on 2026-12-10. The unit rows live in
@@ -106,13 +107,6 @@ the `postgres` feature. Running them needs the live server that
 the backend's own integration tests gate behind their connection
 environment variable, so no postgres-dependent test joined this
 suite.
-The consumer-shaped flow rides `tests/e46_command_flow.rs` and
-drives a real decider over the in-memory and sqlite backends. The
-postgres pairing is a compile-time witness only: the bounds
-monomorphize over the postgres backend's type under the `postgres`
-feature. Running them needs the live server that the backend's own
-integration tests gate behind their connection environment
-variable, so no postgres-dependent test joined this suite.
 
 The card names three critical counterexamples. One is a loop that
 re-folds a consumed prefix on conflict, which the fold-suffix row
@@ -278,3 +272,24 @@ and session ids.
   of `StreamState::Missing`) and why no command data rides it:
   the caller already has the command it passed, and correlation
   rides the metadata envelope.
+- Gate A slot 2, the red-suite review, 2026-12-10, returned FAIL on
+  two blocking findings and one minor; all three are dispositioned
+  here. F15, blocking. The suite's moving-stream scenario ran at
+  one budget only, so a loop that hard-codes three attempts
+  satisfied it and the caller-selected retry policy went
+  undistinguished. Disposition: accepted. The scenario now runs
+  at budgets 2 and 4; each run pins the attempt count, the final
+  conflict, and the reloaded history, so a hard-coded count
+  fails one of the two budgets. F16, blocking. The pinned
+  load-failure ending had no behavioral witness; every fixture
+  read succeeded, so a loop that treats a failed load as a
+  missing stream and then appends was never rejected by this
+  suite, and the manifest carried no row for it. Disposition:
+  accepted. The fixture gains a scripted read fault via
+  `with_failing_reads` and the manifest gains the `Load` row;
+  the new test
+  `a_failed_read_ends_the_execution_with_nothing_appended`
+  asserts the arm, the zero append count, and the unchanged
+  history. F17, minor: the manifest note's consumer-flow and
+  postgres sentences appeared twice, a leftover from the note's restructure.
+  Disposition: accepted; the duplicate paragraph is deleted.
