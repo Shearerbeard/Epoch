@@ -4,14 +4,14 @@ Layer-1 typed-holes skeleton for the command loop over
 `EventStreams`, `src/streams/command.rs`. The panel reads the
 skeleton commit against ADR 0011 - the maintainer accepted it on
 2026-12-10, in the same PR as ADR 0012 - with this record as the
-map. Revision 3, after the skeleton's Gate A, the U(types)
-consensus round, and the maintainer's re-review repair; the ledger
-below carries every disposition.
+map. Revision 4, post-fill: the ledger below runs through the
+red suite's gate repairs, and both `todo!()` bodies are filled;
+every disposition is carried below.
 
-Anchor stamp: the surface this record maps is the re-review
-amendment on `card/e46` - the Stage 1 amendment plus the restored
-read-model load axis - cut from the redesign/bootstrap tip
-`ff30959`. Re-verifying against a later commit bumps this stamp.
+Anchor stamp: the surface this record maps is the fill on
+`card/e46` (`8cff118`) with its doc-sync (`b1d81ae`), cut from
+the redesign/bootstrap tip `ff30959`. Re-verifying against a
+later commit bumps this stamp.
 
 ## Type relationships
 
@@ -293,3 +293,18 @@ and session ids.
   history. F17, minor: the manifest note's consumer-flow and
   postgres sentences appeared twice, a leftover from the note's restructure.
   Disposition: accepted; the duplicate paragraph is deleted.
+- Frontier seat over the completed range, 2026-12-10, returned
+  PASS with two minor documentation drifts, both repaired in the
+  code-review round. F18, minor. The ADR index mirrored both
+  records as proposed after their status lines flipped; the index
+  sat outside the doc-sync's enumerated scope and Gate D's anchor
+  set alike, so the drift had no owner until this seat named it.
+  Disposition: accepted. The two index rows now read accepted,
+  and the card's log carries the lesson that every future
+  ADR-status flip includes the index. F19, minor. The record's
+  revision header still described the re-review snapshot while
+  its ledger ran through F17 and the fill had landed.
+  Disposition: accepted. The revision line and anchor stamp now
+  name the filled surface. The seat's third note - the postgres
+  pairing is a compile witness, not a test - was already
+  disclosed in the row and needs no repair.
