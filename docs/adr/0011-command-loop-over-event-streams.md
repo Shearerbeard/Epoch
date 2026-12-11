@@ -1,7 +1,7 @@
 # The command loop ships over EventStreams; a committed receipt gates effects
 
-- Status: proposed (gates the streams surface's command-strategy fill
-  unit; the entry point does not exist at this record's branch)
+- Status: accepted (card E46's fill implements this record's
+  contract; the command entry point ships at this record's branch)
 - Date: 2026-12
 - Deciders: Mike Shearer
 

@@ -1,7 +1,8 @@
 # Broker-backed feeds attach at the EventFeed seam when pulled, never at the store
 
-- Status: proposed (a deferral record; discharged by its own trigger when
-  a consumer pulls a broker feed, the pattern ADR 0007 set)
+- Status: accepted (card E46's fill completes the store-side surface
+  the pinned seam rides; a pulled broker feed stays this record's own
+  trigger, per the pattern ADR 0007 set)
 - Date: 2026-12
 - Deciders: Mike Shearer
 
