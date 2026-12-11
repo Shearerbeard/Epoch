@@ -1,6 +1,7 @@
 //! Core stream surface: versioned event streams (ADRs 0001-0005), the
-//! atomic batch (ADR 0006), the event feed (ADR 0010), and the saga
-//! runner with its outbox executor (ADR 0010's outbox-saga section).
+//! atomic batch (ADR 0006), the event feed (ADR 0010), the saga runner
+//! with its outbox executor (ADR 0010's outbox-saga section), and the
+//! command strategy that runs a decider against a stream.
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
@@ -12,6 +13,7 @@ use thiserror::Error;
 use crate::decider::Event;
 
 mod batch;
+pub mod command;
 pub mod feed;
 #[cfg(feature = "in_memory")]
 pub mod in_memory;

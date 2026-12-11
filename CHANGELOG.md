@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- `streams::command` runs a decider's command against one stream.
+  `execute` loads, folds, decides, and appends at the loaded
+  version, retrying conflicts by folding only the unseen suffix
+  under the caller's retry policy, and `load` folds any stream
+  into a read-model state through any evolver. ADR 0011's command
+  contract and ADR 0012's feed-seam deferral are accepted.
+
 ## [0.2.0-beta.4] - 2026-12-05
 
 ### Changed

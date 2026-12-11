@@ -80,7 +80,11 @@ example stops before choosing one.
 the earlier event and state repositories. `src/streams/` provides
 the preview's stream API: `EventStreams` loads and appends versioned
 streams, `AtomicStreams` commits a batch, and `feed::EventFeed`
-tracks each consumer group's cursor. `saga::Runner` records command
+tracks each consumer group's cursor. `command::execute` runs a
+decider's command against one stream - load, fold, decide, and
+append at the loaded version, retrying a conflict by folding only
+the unseen suffix - and `command::load` folds any stream into a
+read-model state through any evolver. `saga::Runner` records command
 events and effect intents together. `outbox::Executor` performs
 effects later through a caller-supplied port.
 
