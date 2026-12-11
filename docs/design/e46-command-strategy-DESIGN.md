@@ -76,19 +76,43 @@ append return:
 
 | Surface the suite must pin | Owning Stage 2 test |
 | --- | --- |
-| `NoEvents`: the decider proposes nothing; the store re-loads unchanged | pending stage 2 |
-| `Committed`: events and the landed position, verified by re-load | pending stage 2 |
-| Fold-from-initial: the decision observes state evolved through the loaded events | pending stage 2 |
-| Conflict fold-suffix: a rival append mid-decision; the retry folds only the unseen suffix, never the prefix | pending stage 2 |
-| `RetryExhausted`: a stream that keeps moving; the last conflict surfaces, after exactly the policy's attempts | pending stage 2 |
-| `Rejected`: the decider rejects; nothing appended | pending stage 2 |
-| `Append` unknown-outcome: one indeterminate backend fault; exactly one append attempt; no effect authorized | pending stage 2 |
-| `AppendTimedOut` surfaces: a scripted lock-timeout on the first append ends the execution at one attempt, the store unchanged; a loop that classifies the timeout as a conflict ends the same script in `RetryExhausted` | pending stage 2 |
-| Envelope: caller-supplied metadata lands stored, verified by re-load | pending stage 2 |
-| Single-stream scope: the execution touches exactly the named stream | pending stage 2 |
-| `load` through a standalone evolver: a projection that is not the test decider's own `evolve` folds a seeded stream; the folded state is checked against independent expectations | pending stage 2 |
-| `load` on a missing stream: `initial` at `NoStream`, never an error | pending stage 2 |
-| Composition axes: the `execute` and `load` bounds monomorphize over the fixture backend and each feature-gated in-crate backend; the bounds are the compile-time enforcement, and each pairing is a witness that compiles and runs | pending stage 2 |
+| `NoEvents`: the decider proposes nothing; the store re-loads unchanged | `noevents_leaves_the_store_unchanged` |
+| `Committed`: events and the landed position, verified by re-load | `committed_lands_at_the_position_the_reload_observes` |
+| Fold-from-initial: the decision observes state evolved through the loaded events | `the_decision_folds_from_the_callers_initial_state` |
+| Conflict fold-suffix: a rival append mid-decision; the retry folds only the unseen suffix, never the prefix | `a_conflict_folds_only_the_unseen_suffix` |
+| `RetryExhausted`: a stream that keeps moving; the last conflict surfaces, after exactly the policy's attempts | `a_moving_stream_exhausts_the_budget_with_the_last_conflict` |
+| `Rejected`: the decider rejects; nothing appended | `a_rejected_command_appends_nothing` |
+| `Append` unknown-outcome: one indeterminate backend fault; exactly one append attempt; no effect authorized | `an_indeterminate_fault_appends_once_and_never_retries` |
+| `AppendTimedOut` surfaces: a scripted lock-timeout on the first append ends the execution at one attempt, the store unchanged; a loop that classifies the timeout as a conflict ends the same script in `RetryExhausted` | `a_lock_timeout_ends_the_execution_at_one_attempt` |
+| Envelope: caller-supplied metadata lands stored, verified by re-load | `the_caller_envelope_lands_stored` |
+| Single-stream scope: the execution touches exactly the named stream | `the_execution_touches_exactly_the_named_stream` |
+| `load` through a standalone evolver: a projection that is not the test decider's own `evolve` folds a seeded stream; the folded state is checked against independent expectations | `load_folds_through_a_standalone_evolver` |
+| `load` on a missing stream: `initial` at `NoStream`, never an error | `load_on_a_missing_stream_returns_the_initial_state` |
+| Composition axes: the `execute` and `load` bounds monomorphize over the fixture backend and each feature-gated in-crate backend; the bounds are the compile-time enforcement, and each pairing is a witness that compiles and runs | `the_bounds_compose_over_the_fault_fixture`, `the_bounds_compose_over_the_in_memory_backend`, `the_bounds_compose_over_the_sqlite_backend` (feature `sqlite`); the postgres pairing is compile-time only, per the note below |
+
+Stage 2 landed the suite on 2026-12-10. The unit rows live in
+`src/streams/command.rs`'s test module. The probe domain makes
+the fold-suffix row observable, because the decider's committed
+event carries the fold count of its deciding state. A correct
+retry folds only the rival suffix into the carried state, so a
+prefix-refolding loop's landed report is higher by the prefix
+length. The two deterministic fault paths are the test-local
+fault-injecting `EventStreams` fixture's, per the exclusion
+table. The consumer-shaped flow rides `tests/e46_command_flow.rs`
+and drives a real decider over the in-memory and sqlite
+backends. The postgres pairing is a compile-time witness only;
+the bounds monomorphize over the postgres backend's type under
+the `postgres` feature. Running them needs the live server that
+the backend's own integration tests gate behind their connection
+environment variable, so no postgres-dependent test joined this
+suite.
+The consumer-shaped flow rides `tests/e46_command_flow.rs` and
+drives a real decider over the in-memory and sqlite backends. The
+postgres pairing is a compile-time witness only: the bounds
+monomorphize over the postgres backend's type under the `postgres`
+feature. Running them needs the live server that the backend's own
+integration tests gate behind their connection environment
+variable, so no postgres-dependent test joined this suite.
 
 The card names three critical counterexamples. One is a loop that
 re-folds a consumed prefix on conflict, which the fold-suffix row
