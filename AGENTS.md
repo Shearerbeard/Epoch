@@ -1,5 +1,10 @@
 # Epoch contributor context
 
+Use [boardkit](https://github.com/Shearerbeard/boardkit),
+[rust-holes](https://github.com/Shearerbeard/rust-holes) and our
+[shared skills](https://github.com/Shearerbeard/agent-skills).
+Before starting work, make sure all three are installed and up to date.
+
 Start with [README.md](README.md). It owns the install, example,
 feature, build, and test instructions. [CHANGELOG.md](CHANGELOG.md)
 records changes. The `TODO.md` file is an archived 2025 snapshot, not
